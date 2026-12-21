@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>홈 대시보드</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <h1>홈 대시보드</h1>
+  <h2>서비스</h2>
+  <div class="grid" id="services"></div>
+  <h2>공지사항</h2>
+  <div class="grid" id="notices"></div>
+
+  <dialog id="add-dialog">
+    <form id="add-form">
+      <label>이름<input name="name" required /></label>
+      <label>주소<input name="url" required placeholder="192.168.0.10:8096" /></label>
+      <label>아이콘 주소 (선택)<input name="icon" /></label>
+      <div class="dialog-buttons">
+        <button type="button" id="cancel-btn">취소</button>
+        <button type="submit">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

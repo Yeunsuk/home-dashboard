@@ -1,0 +1,18 @@
+__pycache__/
+
+# 이 PC 전용 설정
+.claude/
+
+# 비밀값·개인 데이터
+.env
+/data/
+services.json
+notices.json
+*.json.tmp
+
+# 배포 키
+*_deploy
+*_deploy.pub
+
+# 개인 작업 기록
+TASK.md

@@ -1,0 +1,6 @@
+# 서비스 목록과 비밀값이 이미지에 들어가지 않도록 필요한 것만 허용한다
+*
+!server.py
+!index.html
+!style.css
+!app.js

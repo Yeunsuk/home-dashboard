@@ -1,0 +1,38 @@
+# 서버의 homeserver-config/home-dashboard/ 에 복사해서 쓴다. 값은 .env에 적는다.
+name: home-dashboard
+
+services:
+  home-dashboard:
+    image: ghcr.io/yeunsuk/home-dashboard:${IMAGE_TAG:?}
+    container_name: home-dashboard
+    restart: unless-stopped
+    init: true # 종료 신호를 바로 받게 한다
+    user: "${APP_UID:?}:${APP_GID:?}"
+    # 로그인이 없으므로 LAN과 Tailscale 주소에만 연다. 주소를 빼면 모든 곳에 열린다
+    ports:
+      - "${LAN_IP:?}:${HOST_PORT:?}:5173"
+      - "${TAILSCALE_IP:?}:${HOST_PORT:?}:5173"
+    # 화면에서 추가한 목록(services.json, notices.json)을 저장한다
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:?}
+        target: /data
+        bind:
+          create_host_path: false # 경로가 틀리면 빈 목록으로 뜨지 않고 실패한다
+    environment:
+      TZ: Asia/Seoul
+    mem_limit: 128m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # deploy.sh가 이 결과로 성공과 실패를 가른다
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5173/api/services', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+    labels:
+      diun.enable: "false" # 배포할 때마다 알림이 겹치지 않게 한다
