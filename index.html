@@ -7,19 +7,82 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <h1>홈 대시보드</h1>
-  <h2>서비스</h2>
-  <div class="grid" id="services"></div>
-  <h2>공지사항</h2>
-  <div class="grid" id="notices"></div>
+  <header class="topbar">
+    <h1>홈 대시보드</h1>
+    <div class="toolbar">
+      <button type="button" class="tool-btn" id="panel-btn" title="패널 전환, 이름 변경, 삭제">▤ <span id="panel-name">기본</span></button>
+      <button type="button" class="tool-btn" id="edit-btn" aria-pressed="false" title="서비스와 공지 추가, 삭제">✎ 편집</button>
+      <button type="button" class="tool-btn" id="options-btn" title="패널 추가, 크기 조절">⚙ 옵션</button>
+    </div>
+  </header>
 
-  <dialog id="add-dialog">
-    <form id="add-form">
-      <label>이름<input name="name" required /></label>
-      <label>주소<input name="url" required placeholder="192.168.0.10:8096" /></label>
-      <label>아이콘 주소 (선택)<input name="icon" /></label>
+  <section id="services-section">
+    <h2>서비스</h2>
+    <div class="grid" id="services"></div>
+  </section>
+  <section id="notices-section">
+    <h2>공지사항</h2>
+    <div class="grid" id="notices"></div>
+  </section>
+
+  <dialog id="item-dialog">
+    <form id="item-form">
+      <h3 id="item-title"></h3>
+      <label>이름<input name="name" required maxlength="60" /></label>
+      <label>주소<input name="url" required /></label>
+      <div class="services-only">
+        <label>아이콘 주소 (선택)<input name="icon" placeholder="비우면 사이트에서 찾음" /></label>
+        <p class="hint">아이콘은 저장할 때 한 번 내려받아 서버에 보관한다.</p>
+      </div>
+      <div class="notices-only">
+        <label>가져올 공지 개수<input type="number" name="limit" min="1" max="20" required /></label>
+        <label>위에서 제외할 개수 (고정 공지 등)<input type="number" name="skip" min="0" max="20" required /></label>
+      </div>
       <div class="dialog-buttons">
-        <button type="button" id="cancel-btn">취소</button>
+        <button type="button" data-close>취소</button>
+        <button type="submit">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="options-dialog">
+    <form id="options-form">
+      <h3>옵션</h3>
+      <label>글자 크기 <output id="font-size-value"></output>
+        <input type="range" name="fontSize" min="12" max="22" step="1" />
+      </label>
+      <p class="hint">아래 크기는 지금 패널에만 적용된다.</p>
+      <label>서비스 카드 크기
+        <select name="serviceSize">
+          <option value="s">작게</option>
+          <option value="m">보통</option>
+          <option value="l">크게</option>
+        </select>
+      </label>
+      <label>공지 카드 크기
+        <select name="noticeSize">
+          <option value="s">작게</option>
+          <option value="m">보통</option>
+          <option value="l">크게</option>
+        </select>
+      </label>
+      <button type="button" class="wide-btn" id="add-panel-btn">+ 새 패널 추가</button>
+      <div class="dialog-buttons">
+        <button type="button" data-close>취소</button>
+        <button type="submit">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="panel-dialog">
+    <form id="panel-form">
+      <h3>패널</h3>
+      <label>보고 있는 패널<select id="panel-select"></select></label>
+      <label>이름<input name="name" required maxlength="40" /></label>
+      <p class="hint">서비스와 공지는 패널마다 따로 있다. 편집을 켜고 추가한다.</p>
+      <div class="dialog-buttons">
+        <button type="button" class="danger" id="delete-panel-btn">패널 삭제</button>
+        <button type="button" data-close>닫기</button>
         <button type="submit">저장</button>
       </div>
     </form>

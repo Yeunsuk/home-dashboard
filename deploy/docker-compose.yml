@@ -12,7 +12,7 @@ services:
     ports:
       - "${LAN_IP:?}:${HOST_PORT:?}:5173"
       - "${TAILSCALE_IP:?}:${HOST_PORT:?}:5173"
-    # 화면에서 추가한 목록(services.json, notices.json)을 저장한다
+    # 화면에서 바꾼 패널과 목록(dashboard.json), 내려받은 아이콘(icons/)을 저장한다
     volumes:
       - type: bind
         source: ${DATA_DIR:?}
@@ -26,7 +26,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     # deploy.sh가 이 결과로 성공과 실패를 가른다
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5173/api/services', timeout=4)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5173/api/dashboard', timeout=4)"]
       interval: 10s
       timeout: 5s
       retries: 3

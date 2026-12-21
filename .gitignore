@@ -8,6 +8,9 @@ __pycache__/
 /data/
 services.json
 notices.json
+settings.json
+dashboard.json
+/icons/
 *.json.tmp
 
 # 배포 키

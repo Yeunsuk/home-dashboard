@@ -1,17 +1,26 @@
 import http.client
 import json
+import os
 import tempfile
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
 import server
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+def panel(**change):
+    return {"id": "main", "name": "기본", "services": [], "notices": [], **change}
 
 
 class ServerTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.data_dir = tmp.name
         patcher = mock.patch.object(server, "DATA_DIR", tmp.name)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -27,52 +36,147 @@ class ServerTest(unittest.TestCase):
         resp = conn.getresponse()
         return resp.status, resp.read()
 
-    def put(self, items, content_type="application/json", path="/api/services"):
-        return self.request("PUT", path, json.dumps(items), {"Content-Type": content_type})
+    def put(self, dashboard, content_type="application/json"):
+        return self.request("PUT", "/api/dashboard", json.dumps(dashboard), {"Content-Type": content_type})
+
+    def dashboard(self):
+        return json.loads(self.request("GET", "/api/dashboard")[1])
 
     def test_static_files(self):
         for path in ("/", "/index.html", "/style.css", "/app.js"):
             self.assertEqual(self.request("GET", path)[0], 200, path)
 
     def test_other_files_are_not_served(self):
-        for path in ("/server.py", "/services.json", "/notices.json", "/../server.py"):
+        for path in ("/server.py", "/dashboard.json", "/../server.py", "/icons/../server.py"):
             self.assertEqual(self.request("GET", path)[0], 404, path)
 
-    def test_services_are_saved(self):
-        self.assertEqual(json.loads(self.request("GET", "/api/services")[1]), [])
-        services = [{"name": "영화", "url": "http://192.168.0.10:8096", "icon": ""}]
-        self.assertEqual(self.put(services)[0], 200)
-        self.assertEqual(json.loads(self.request("GET", "/api/services")[1]), services)
+    def test_default_dashboard(self):
+        self.assertEqual([p["name"] for p in self.dashboard()["panels"]], ["기본"])
 
-    def test_bad_services_are_rejected(self):
-        self.assertEqual(self.put([{"name": "x", "url": "javascript:alert(1)"}])[0], 400)
-        self.assertEqual(self.put([], "text/plain")[0], 415)
+    def test_old_lists_move_into_default_panel(self):
+        with open(os.path.join(self.data_dir, "services.json"), "w", encoding="utf-8") as f:
+            json.dump([{"name": "영화", "url": "http://192.168.0.10:8096", "icon": "https://x/i.png"}], f)
+        with open(os.path.join(self.data_dir, "notices.json"), "w", encoding="utf-8") as f:
+            json.dump([{"name": "공지", "url": "https://example.com/n"}, {"name": "", "url": "bad"}], f)
+        main = self.dashboard()["panels"][0]
+        self.assertEqual(main["services"], [{"name": "영화", "url": "http://192.168.0.10:8096", "icon": ""}])
+        self.assertEqual(main["notices"], [{"name": "공지", "url": "https://example.com/n", "limit": 5, "skip": 0}])
 
-    def test_lists_are_separate(self):
-        notices = [{"name": "공지", "url": "https://example.com/notice.do", "icon": ""}]
-        self.assertEqual(self.put(notices, path="/api/notices")[0], 200)
-        self.assertEqual(json.loads(self.request("GET", "/api/notices")[1]), notices)
-        self.assertEqual(json.loads(self.request("GET", "/api/services")[1]), [])
+    def test_old_settings_panels_are_kept(self):
+        for name, data in (
+            ("services.json", [{"name": "영화", "url": "http://a"}, {"name": "DNS", "url": "http://b"}]),
+            ("notices.json", [{"name": "공지", "url": "https://example.com/n"}]),
+            ("settings.json", {"fontSize": 14, "panels": [
+                {"id": "main", "name": "기본", "services": ["http://b"], "notices": [], "serviceSize": "s"},
+                {"id": "p-2", "name": "학교", "services": [], "notices": ["https://example.com/n"]},
+            ]}),
+        ):
+            with open(os.path.join(self.data_dir, name), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        dashboard = self.dashboard()
+        self.assertEqual(dashboard["fontSize"], 14)
+        main, school = dashboard["panels"]
+        self.assertEqual(([s["name"] for s in main["services"]], main["notices"], main["serviceSize"]), (["DNS"], [], "s"))
+        self.assertEqual((school["name"], school["services"], [n["name"] for n in school["notices"]]), ("학교", [], ["공지"]))
+
+    def test_dashboard_is_saved(self):
+        dashboard = {
+            "fontSize": 18,
+            "panels": [
+                panel(serviceSize="l", services=[{"name": "영화", "url": "http://192.168.0.10:8096"}]),
+                panel(id="p-2", name="학교", notices=[{"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2}]),
+            ],
+        }
+        status, body = self.put(dashboard)
+        self.assertEqual(status, 200)
+        saved = self.dashboard()
+        self.assertEqual(saved, json.loads(body))
+        self.assertEqual(saved["panels"][0]["services"][0]["icon"], "")
+        self.assertEqual(saved["panels"][1]["notices"][0], {"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2})
+
+    def test_bad_dashboard_is_rejected(self):
+        notice = {"name": "공지", "url": "https://example.com/n"}
+        for bad in (
+            [],
+            {"fontSize": 40, "panels": [panel()]},
+            {"panels": []},
+            {"panels": [panel(id="Bad id")]},
+            {"panels": [panel(), panel()]},
+            {"panels": [panel(serviceSize="xl")]},
+            {"panels": [panel(services=[{"name": "x", "url": "javascript:alert(1)"}])]},
+            {"panels": [panel(services=[{"name": "x", "url": "http://a", "icon": "https://evil/i.png"}])]},
+            {"panels": [panel(notices=[{**notice, "limit": 0}])]},
+            {"panels": [panel(notices=[{**notice, "skip": 21}])]},
+            {"panels": [panel(notices=[{**notice, "limit": "5"}])]},
+        ):
+            self.assertEqual(self.put(bad)[0], 400, bad)
+        self.assertEqual(self.put({"panels": [panel()]}, "text/plain")[0], 415)
 
     def test_unregistered_notice_is_not_fetched(self):
+        self.put({"panels": [panel(notices=[{"name": "공지", "url": "https://example.com/n"}])]})
         with mock.patch.object(server, "fetch") as fetch:
-            self.assertEqual(self.request("GET", "/api/notice?url=https://example.com/")[0], 400)
+            for query in ("panel=main&url=https://example.com/other", "panel=nope&url=https://example.com/n"):
+                self.assertEqual(self.request("GET", "/api/notice?" + query)[0], 400, query)
         fetch.assert_not_called()
 
-    def test_registered_notice(self):
-        url = "https://example.com/notice.do"
-        self.put([{"name": "공지", "url": url}], path="/api/notices")
-        page = '<a href="?mode=view&amp;no=1" title="t"><span>A</span></a><span class="b-date">2026.12.20</span>'
+    def test_notice_limit_and_skip(self):
+        url = "https://example.com/n"
+        self.put({"panels": [panel(notices=[{"name": "공지", "url": url, "limit": 2, "skip": 1}])]})
+        page = "".join(
+            f'<a href="?mode=view&amp;no={i}" title="t"><span>T{i}</span></a><span class="b-date">2026.12.2{i}</span>'
+            for i in range(5)
+        )
         with mock.patch.object(server, "fetch", return_value=page):
-            status, body = self.request("GET", "/api/notice?url=" + url)
-        self.assertEqual((status, json.loads(body)["items"][0]["title"]), (200, "A"))
+            status, body = self.request("GET", f"/api/notice?panel=main&url={url}")
+        self.assertEqual((status, [item["title"] for item in json.loads(body)["items"]]), (200, ["T1", "T2"]))
         with mock.patch.object(server, "fetch", return_value="<html></html>"):
-            self.assertEqual(self.request("GET", "/api/notice?url=" + url)[0], 422)
+            self.assertEqual(self.request("GET", f"/api/notice?panel=main&url={url}")[0], 422)
 
-    def test_private_address_is_blocked(self):
+    def test_private_address_is_blocked_for_notices(self):
         # 자기 자신은 실제로 열려 있으므로, 실패하면 주소 검사 때문이다
         with self.assertRaisesRegex(OSError, "private address"):
             server.fetch(f"http://127.0.0.1:{self.httpd.server_port}/")
+
+    def test_icon_is_cached_and_unused_icons_removed(self):
+        site = self.icon_site()
+        status, body = self.request(
+            "POST", "/api/icon", json.dumps({"url": site}), {"Content-Type": "application/json"}
+        )
+        icon = json.loads(body)["icon"]
+        self.assertRegex(icon, r"^/icons/[0-9a-f]{16}\.png$")
+        status, body = self.request("GET", icon)
+        self.assertEqual((status, body), (200, PNG))
+
+        self.put({"panels": [panel(services=[{"name": "s", "url": site, "icon": icon}])]})
+        self.assertEqual(self.request("GET", icon)[0], 200)
+        self.put({"panels": [panel()]})
+        self.assertEqual(self.request("GET", icon)[0], 404)
+
+    def test_icon_must_be_an_image(self):
+        site = self.icon_site()
+        status, body = self.request(
+            "POST", "/api/icon", json.dumps({"url": site, "icon": site + "page"}), {"Content-Type": "application/json"}
+        )
+        self.assertEqual((status, json.loads(body)), (200, {"icon": ""}))
+
+    def icon_site(self):
+        # <link rel="icon">을 가진 내부망 사이트
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = PNG if self.path == "/logo.png" else b'<html><link rel="shortcut icon" href="/logo.png"></html>'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        site = server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.server_close)
+        self.addCleanup(site.shutdown)
+        return f"http://127.0.0.1:{site.server_port}/"
 
     def test_parse_board(self):
         page = (

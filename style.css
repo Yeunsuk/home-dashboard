@@ -20,29 +20,98 @@ body {
   padding: 40px 20px;
 }
 
+.topbar {
+  max-width: 1100px;
+  margin: 0 auto 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 h1 {
-  text-align: center;
+  margin: 0;
   font-weight: 600;
-  margin-bottom: 32px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+}
+
+.tool-btn {
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #2a2e37;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.tool-btn:hover {
+  background: var(--card-hover);
+}
+
+.tool-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+
+/* 편집 버튼을 눌렀을 때만 추가, 삭제 버튼과 빈 구역이 보인다 */
+body:not(.editing) .edit-only,
+body:not(.editing) .add-card,
+body:not(.editing) section.empty {
+  display: none;
 }
 
 .card {
   position: relative;
 }
 
-.remove-btn {
+/* 카드 오른쪽 위 버튼: ↻ 새로고침, ✎ 수정, × 삭제 */
+.card-actions {
   position: absolute;
   top: 6px;
-  right: 8px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+}
+
+.icon-btn {
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
   background: none;
   border: none;
+  border-radius: 6px;
   color: var(--muted);
-  font-size: 18px;
+  font-size: 1rem;
+  line-height: 1;
   cursor: pointer;
 }
 
-.remove-btn:hover {
+.icon-btn:hover:not(:disabled) {
+  background: #2a2e37;
+  color: var(--text);
+}
+
+.icon-btn[title="삭제"]:hover {
   color: #ff6b6b;
+}
+
+.icon-btn.spinning {
+  animation: spin 0.8s linear infinite;
+  cursor: default;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .add-card {
@@ -50,7 +119,7 @@ h1 {
   border: 1px dashed #3a3f4b;
   color: var(--muted);
   font: inherit;
-  font-size: 14px;
+  font-size: 0.875rem;
   cursor: pointer;
 }
 
@@ -70,10 +139,16 @@ dialog::backdrop {
 dialog label {
   display: block;
   margin-bottom: 12px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
-dialog input {
+dialog h3 {
+  margin: 0 0 16px;
+  font-size: 1rem;
+}
+
+dialog input,
+dialog select {
   display: block;
   width: 100%;
   margin-top: 4px;
@@ -82,6 +157,38 @@ dialog input {
   color: var(--text);
   border: 1px solid #2a2e37;
   border-radius: 6px;
+  font: inherit;
+}
+
+dialog input[type="range"] {
+  padding: 0;
+}
+
+dialog output {
+  color: var(--muted);
+}
+
+.hint {
+  margin: 0 0 12px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.wide-btn {
+  width: 100%;
+  margin-bottom: 16px;
+  padding: 8px;
+  background: none;
+  color: var(--text);
+  border: 1px dashed #3a3f4b;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.wide-btn:hover {
+  border-color: var(--accent);
 }
 
 .dialog-buttons {
@@ -97,6 +204,17 @@ dialog input {
   cursor: pointer;
 }
 
+.dialog-buttons .danger {
+  margin-right: auto;
+  background: none;
+  color: #ff6b6b;
+}
+
+.dialog-buttons .danger:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .dialog-buttons button[type="submit"] {
   background: var(--accent);
   color: white;
@@ -105,14 +223,14 @@ dialog input {
 h2 {
   max-width: 1100px;
   margin: 32px auto 12px;
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   color: var(--muted);
 }
 
 .letter-icon {
-  width: 36px;
-  height: 36px;
+  width: var(--icon);
+  height: var(--icon);
   border-radius: 8px;
   background: var(--accent);
   display: flex;
@@ -123,7 +241,10 @@ h2 {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  --card-min: 220px;
+  --icon: 36px;
+  --pad: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
   gap: 16px;
   max-width: 1100px;
   margin: 0 auto;
@@ -132,7 +253,7 @@ h2 {
 .card {
   background: var(--card);
   border-radius: 12px;
-  padding: 20px;
+  padding: var(--pad);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -153,48 +274,78 @@ h2 {
   gap: 10px;
 }
 
+.grid[data-size="s"] {
+  --card-min: 150px;
+  --icon: 28px;
+  --pad: 12px;
+}
+
+.grid[data-size="l"] {
+  --card-min: 300px;
+  --icon: 48px;
+  --pad: 26px;
+}
+
+/* 공지 카드는 제목과 목록이 들어가야 해서 더 넓게 잡는다 */
+#notices {
+  --card-min: 260px;
+}
+
+#notices[data-size="s"] {
+  --card-min: 200px;
+}
+
+#notices[data-size="l"] {
+  --card-min: 340px;
+}
+
 .card-link img {
-  width: 36px;
-  height: 36px;
+  width: var(--icon);
+  height: var(--icon);
   border-radius: 8px;
 }
 
 .card-link span {
-  font-size: 14px;
+  font-size: 0.875rem;
   text-align: center;
 }
 
-.notice-box {
-  width: 100%;
-  margin-top: 4px;
-  border-top: 1px solid #2a2e37;
-  padding-top: 8px;
+/* 공지 카드: 아이콘 없이 제목과 목록만 */
+.notice-card {
+  align-items: stretch;
+  gap: 8px;
 }
 
-.sync-btn {
-  width: 100%;
-  background: #262a33;
-  color: var(--muted);
-  border: none;
-  border-radius: 6px;
-  padding: 6px 0;
-  font-size: 12px;
-  cursor: pointer;
+.notice-head {
+  display: flex;
+  align-items: center;
+  min-height: 1.6rem;
 }
 
-.sync-btn:hover:not(:disabled) {
-  background: var(--accent);
-  color: white;
+.notice-head .card-actions {
+  position: static;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
-.sync-btn:disabled {
-  cursor: default;
-  opacity: 0.6;
+.notice-title {
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notice-title:hover {
+  color: var(--accent);
 }
 
 .notice {
-  margin-top: 8px;
-  font-size: 11px;
+  border-top: 1px solid #2a2e37;
+  padding-top: 8px;
+  font-size: 0.6875rem;
   color: var(--muted);
   text-align: left;
 }

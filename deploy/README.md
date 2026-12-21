@@ -59,6 +59,6 @@ Actions → "Test, build and deploy" → Run workflow에서 `tag`에 이전 태�
 
 ## 데이터
 
-화면에서 추가한 서비스와 공지 목록은 서버의 `DATA_DIR`에 `services.json`, `notices.json`으로 저장된다. PC에서 쓰던 목록을 옮기려면 이 두 파일을 복사하고 소유자를 `APP_UID:APP_GID`로 맞춘다. 이미지와 Git에는 들어가지 않으며, 다시 배포해도 남는다.
+화면에서 바꾼 패널, 서비스, 공지는 서버의 `DATA_DIR`에 `dashboard.json`으로, 서비스 아이콘은 `icons/` 폴더에 저장된다. PC에서 쓰던 목록을 옮기려면 이 파일과 폴더를 복사하고(예전 `services.json`, `notices.json`만 있으면 그것을 복사해도 처음 열 때 옮겨진다) 소유자를 `APP_UID:APP_GID`로 맞춘다. 이미지와 Git에는 들어가지 않으며, 다시 배포해도 남는다.
 
 로그인이 없어서 주소에 접속할 수 있는 사람은 누구나 목록을 바꿀 수 있다. `.env`의 `LAN_IP`와 `TAILSCALE_IP`로만 열고 인터넷에 공개하지 않는다.

@@ -1,4 +1,5 @@
 """초경량 정적 서빙 + 공지사항 프록시 서버. 외부 라이브러리 없음(표준 라이브러리만 사용)."""
+import hashlib
 import html
 import http.client
 import ipaddress
@@ -13,8 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", 5173))
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HomeDashboard/1.0)"}
-LIMIT = 5
 MAX_PAGE_BYTES = 5 * 1024 * 1024
+MAX_BODY_BYTES = 256 * 1024
 ROOT = os.path.dirname(os.path.abspath(__file__))
 # 이 목록에 있는 파일만 서빙 (임의 파일 읽기 방지)
 STATIC_FILES = {
@@ -23,46 +24,193 @@ STATIC_FILES = {
     "app.js": "application/javascript; charset=utf-8",
 }
 
-
 # 컨테이너에서는 DATA_DIR로 이미지 밖 폴더를 지정해 재배포해도 목록을 유지한다
 DATA_DIR = os.environ.get("DATA_DIR", ROOT)
-# 화면에서 추가/삭제하는 목록: API 경로 -> 저장 파일
-LISTS = {
-    "/api/services": "services.json",
-    "/api/notices": "notices.json",
+DASHBOARD_FILE = "dashboard.json"
+# 예전 버전이 쓰던 파일. dashboard.json이 없을 때 읽어서 옮긴다
+OLD_FILES = ("services.json", "notices.json", "settings.json")
+
+SIZES = ("s", "m", "l")
+FONT_SIZES = range(12, 23)
+NOTICE_LIMITS = range(1, 21)
+NOTICE_SKIPS = range(0, 21)
+MAX_PANELS = 20
+MAX_ITEMS = 100
+
+# 아이콘은 내용의 해시를 이름으로 저장한다
+ICON_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "gif": "image/gif",
+    "ico": "image/x-icon",
+    "webp": "image/webp",
+    "svg": "image/svg+xml",
 }
+ICON_PATH = re.compile(r"/icons/([0-9a-f]{16}\.(?:%s))" % "|".join(ICON_TYPES))
+MAX_ICON_BYTES = 1024 * 1024
 
 
-def load_list(filename):
+def data_path(*names):
+    return os.path.join(DATA_DIR, *names)
+
+
+def load_json(filename, default):
     try:
-        with open(os.path.join(DATA_DIR, filename), encoding="utf-8") as f:
+        with open(data_path(filename), encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
-        return []
+        return default
 
 
-def clean_list(data):
-    if not isinstance(data, list):
-        raise ValueError("list required")
-    cleaned = []
-    for item in data:
-        if not isinstance(item, dict):
-            raise ValueError("object required")
-        name, url, icon = (str(item.get(k, "")).strip() for k in ("name", "url", "icon"))
-        # javascript: 같은 주소가 저장되지 않게 http/https만 허용
-        parsed = urllib.parse.urlparse(url)
-        if not name or parsed.scheme not in ("http", "https") or not parsed.hostname:
-            raise ValueError("invalid name or url")
-        cleaned.append({"name": name, "url": url, "icon": icon})
-    return cleaned
-
-
-def save_list(filename, items):
-    path = os.path.join(DATA_DIR, filename)
+def write_file(path, data):
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False, indent=2)
+    with open(tmp, "wb") as f:
+        f.write(data)
     os.replace(tmp, path)
+
+
+# ---- 대시보드 데이터 검사 ----
+
+
+def clean_name(value, max_len=60):
+    name = str(value or "").strip()
+    if not 0 < len(name) <= max_len:
+        raise ValueError("invalid name")
+    return name
+
+
+def clean_url(value):
+    # javascript: 같은 주소가 저장되지 않게 http/https만 허용
+    url = str(value or "").strip()
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or len(url) > 2048:
+        raise ValueError("invalid url")
+    return url
+
+
+def clean_choice(value, allowed, default):
+    value = default if value is None else value
+    if type(value) not in (int, str) or value not in allowed:
+        raise ValueError("invalid option")
+    return value
+
+
+def clean_service(item):
+    if not isinstance(item, dict):
+        raise ValueError("object required")
+    icon = str(item.get("icon") or "")
+    if icon and not ICON_PATH.fullmatch(icon):
+        raise ValueError("invalid icon")
+    return {"name": clean_name(item.get("name")), "url": clean_url(item.get("url")), "icon": icon}
+
+
+def clean_notice(item):
+    if not isinstance(item, dict):
+        raise ValueError("object required")
+    return {
+        "name": clean_name(item.get("name")),
+        "url": clean_url(item.get("url")),
+        "limit": clean_choice(item.get("limit"), NOTICE_LIMITS, 5),
+        "skip": clean_choice(item.get("skip"), NOTICE_SKIPS, 0),
+    }
+
+
+def clean_items(data, clean):
+    if not isinstance(data, list) or len(data) > MAX_ITEMS:
+        raise ValueError("invalid items")
+    return [clean(item) for item in data]
+
+
+def clean_dashboard(data):
+    # 글자 크기는 모든 패널에, 나머지는 패널마다 따로 둔다
+    if not isinstance(data, dict):
+        raise ValueError("object required")
+    panels = data.get("panels")
+    if not isinstance(panels, list) or not 0 < len(panels) <= MAX_PANELS:
+        raise ValueError("invalid panels")
+    cleaned, ids = [], set()
+    for panel in panels:
+        if not isinstance(panel, dict):
+            raise ValueError("object required")
+        panel_id = str(panel.get("id", ""))
+        if not re.fullmatch(r"[a-z0-9-]{1,32}", panel_id) or panel_id in ids:
+            raise ValueError("invalid panel id")
+        ids.add(panel_id)
+        cleaned.append(
+            {
+                "id": panel_id,
+                "name": clean_name(panel.get("name"), 40),
+                "serviceSize": clean_choice(panel.get("serviceSize"), SIZES, "m"),
+                "noticeSize": clean_choice(panel.get("noticeSize"), SIZES, "m"),
+                "services": clean_items(panel.get("services", []), clean_service),
+                "notices": clean_items(panel.get("notices", []), clean_notice),
+            }
+        )
+    return {"fontSize": clean_choice(data.get("fontSize"), FONT_SIZES, 16), "panels": cleaned}
+
+
+def old_items(filename, clean):
+    items = []
+    for item in load_json(filename, []):
+        try:
+            # 예전에는 아이콘을 외부 주소로 저장했으므로 버린다
+            items.append(clean({**item, "icon": ""} if isinstance(item, dict) else item))
+        except ValueError:
+            pass
+    return items[:MAX_ITEMS]
+
+
+def old_dashboard():
+    # 예전에는 목록이 하나였고 settings.json의 패널이 주소로 항목을 골랐다
+    services = old_items(OLD_FILES[0], clean_service)
+    notices = old_items(OLD_FILES[1], clean_notice)
+    fallback = {"panels": [{"id": "main", "name": "기본", "services": services, "notices": notices}]}
+    settings = load_json(OLD_FILES[2], None)
+    if not isinstance(settings, dict) or not isinstance(settings.get("panels"), list):
+        return clean_dashboard(fallback)
+
+    def pick(items, urls):
+        return [item for item in items if isinstance(urls, list) and item["url"] in urls]
+
+    panels = [
+        {**panel, "services": pick(services, panel.get("services")), "notices": pick(notices, panel.get("notices"))}
+        for panel in settings["panels"]
+        if isinstance(panel, dict)
+    ]
+    try:
+        return clean_dashboard({"fontSize": settings.get("fontSize"), "panels": panels})
+    except ValueError:
+        return clean_dashboard(fallback)
+
+
+def load_dashboard():
+    data = load_json(DASHBOARD_FILE, None)
+    return old_dashboard() if data is None else data
+
+
+def save_dashboard(dashboard):
+    body = json.dumps(dashboard, ensure_ascii=False, indent=2).encode("utf-8")
+    write_file(data_path(DASHBOARD_FILE), body)
+    remove_unused_icons(dashboard)
+
+
+def remove_unused_icons(dashboard):
+    used = {
+        ICON_PATH.fullmatch(service["icon"]).group(1)
+        for panel in dashboard["panels"]
+        for service in panel["services"]
+        if service["icon"]
+    }
+    try:
+        names = os.listdir(data_path("icons"))
+    except FileNotFoundError:
+        return
+    for name in names:
+        if name not in used:
+            os.remove(data_path("icons", name))
+
+
+# ---- 외부 연결 ----
 
 
 # 공지 주소는 화면에서 입력받으므로, 서버를 통해 내부망을 들여다보지 못하게 공인 주소에만 연결한다.
@@ -97,26 +245,119 @@ class PublicHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(PublicHTTPSConnection, req)
 
 
-# file:, ftp: 처리기와 프록시 없이 http/https만 다룬다
-opener = urllib.request.OpenerDirector()
-for handler in (
-    PublicHTTPHandler,
-    PublicHTTPSHandler,
-    urllib.request.HTTPRedirectHandler,
-    urllib.request.HTTPDefaultErrorHandler,
-    urllib.request.HTTPErrorProcessor,
-    urllib.request.UnknownHandler,
-):
-    opener.add_handler(handler())
+def make_opener(http_handler, https_handler):
+    # file:, ftp: 처리기와 프록시 없이 http/https만 다룬다
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        http_handler,
+        https_handler,
+        urllib.request.HTTPRedirectHandler,
+        urllib.request.HTTPDefaultErrorHandler,
+        urllib.request.HTTPErrorProcessor,
+        urllib.request.UnknownHandler,
+    ):
+        opener.add_handler(handler())
+    return opener
+
+
+opener = make_opener(PublicHTTPHandler, PublicHTTPSHandler)
+# 서비스는 대부분 내부망에 있으므로 아이콘은 내부 주소에서도 받는다. 이미지로 확인된 것만 저장한다
+icon_opener = make_opener(urllib.request.HTTPHandler, urllib.request.HTTPSHandler)
+
+
+def read_url(url_opener, url, limit, timeout=20):
+    req = urllib.request.Request(url, headers=HEADERS)
+    with url_opener.open(req, timeout=timeout) as resp:
+        data = resp.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("too large")
+        return data, resp.geturl()
 
 
 def fetch(url):
-    req = urllib.request.Request(url, headers=HEADERS)
-    with opener.open(req, timeout=20) as resp:
-        return resp.read(MAX_PAGE_BYTES).decode("utf-8", errors="replace")
+    data, _ = read_url(opener, url, MAX_PAGE_BYTES)
+    return data.decode("utf-8", errors="replace")
 
 
-def parse_board(page, base_url):
+# ---- 아이콘 ----
+
+
+def image_type(data):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"GIF8"):
+        return "gif"
+    if data.startswith(b"\x00\x00\x01\x00"):
+        return "ico"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    head = data[:2048].lstrip().lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
+        return "svg"
+    return None
+
+
+def is_public_host(hostname):
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except OSError:
+        return False
+    return all(ipaddress.ip_address(info[4][0].split("%")[0]).is_global for info in infos)
+
+
+def page_icons(site_url):
+    # 첫 화면의 <link rel="icon"> 들
+    try:
+        data, final_url = read_url(icon_opener, site_url, MAX_PAGE_BYTES, timeout=8)
+    except (OSError, ValueError, http.client.HTTPException):
+        return []
+    page = data.decode("utf-8", errors="replace")
+    icons = []
+    for tag in re.findall(r"<link\b[^>]*>", page, re.I):
+        rel = re.search(r"""\brel\s*=\s*["']?([^"'>]+)""", tag, re.I)
+        href = re.search(r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
+        if rel and href and "icon" in rel.group(1).lower():
+            icons.append(urllib.parse.urljoin(final_url, html.unescape(next(filter(None, href.groups()), ""))))
+    return icons[:5]
+
+
+def icon_candidates(site_url, icon_url):
+    if icon_url:
+        yield icon_url
+        return
+    yield from page_icons(site_url)
+    yield urllib.parse.urljoin(site_url, "/favicon.ico")
+    # 내부망과 Tailscale 주소는 구글에 보내지 않는다
+    host = urllib.parse.urlparse(site_url).hostname
+    if is_public_host(host):
+        yield "https://www.google.com/s2/favicons?" + urllib.parse.urlencode({"domain": host, "sz": 64})
+
+
+def cache_icon(site_url, icon_url=""):
+    """아이콘을 한 번 내려받아 DATA_DIR/icons에 저장하고 화면에서 쓸 경로를 돌려준다. 못 찾으면 빈 문자열."""
+    for candidate in icon_candidates(site_url, icon_url):
+        if urllib.parse.urlparse(candidate).scheme not in ("http", "https"):
+            continue
+        try:
+            data, _ = read_url(icon_opener, candidate, MAX_ICON_BYTES, timeout=8)
+        except (OSError, ValueError, http.client.HTTPException):
+            continue
+        kind = image_type(data)
+        if not kind:
+            continue
+        name = f"{hashlib.sha256(data).hexdigest()[:16]}.{kind}"
+        os.makedirs(data_path("icons"), exist_ok=True)
+        write_file(data_path("icons", name), data)
+        return f"/icons/{name}"
+    return ""
+
+
+# ---- 공지 파서 ----
+
+
+def parse_board(page, base_url, count):
     # 글 주소가 ?mode=view로 시작하는 게시판
     pattern = re.compile(
         r'<a href="(\?mode=view[^"]+)"[^>]*title="[^"]*">.*?<span>(.*?)</span>'
@@ -132,12 +373,12 @@ def parse_board(page, base_url):
         seen.add(href)
         link = urllib.parse.urljoin(base_url, href)
         items.append({"title": html.unescape(title).strip(), "date": date.strip(), "link": link})
-        if len(items) >= LIMIT:
+        if len(items) >= count:
             break
     return items
 
 
-def parse_widget(page, base_url):
+def parse_widget(page, base_url, count):
     # 첫 화면의 공지 위젯. 상세글은 로그인이 필요할 수 있어 링크는 첫 화면으로 연결
     items = []
     for pos in (m.start() for m in re.finditer(r'class="box notice"', page)):
@@ -154,12 +395,12 @@ def parse_widget(page, base_url):
                     "link": urllib.parse.urljoin(base_url, "/"),
                 }
             )
-            if len(items) >= LIMIT:
+            if len(items) >= count:
                 return items
     return items
 
 
-def parse_program(page, base_url):
+def parse_program(page, base_url, count):
     # 비교과 프로그램 목록
     pattern = re.compile(
         r'<a href="(/ko/program/all/view/\d+)"[^>]*data-idx="\d+">'
@@ -168,7 +409,7 @@ def parse_program(page, base_url):
         re.S,
     )
     items = []
-    for href, dept, title in pattern.findall(page)[:LIMIT]:
+    for href, dept, title in pattern.findall(page)[:count]:
         items.append(
             {
                 "title": f"[{dept.strip()}] {html.unescape(title).strip()}",
@@ -182,13 +423,23 @@ def parse_program(page, base_url):
 PARSERS = (parse_board, parse_widget, parse_program)
 
 
-def parse_notice(page, base_url):
-    # 사이트를 코드에 적지 않고, 페이지 모양에 맞는 파서를 찾는다
+def parse_notice(page, base_url, limit=5, skip=0):
+    # 사이트를 코드에 적지 않고, 페이지 모양에 맞는 파서를 찾는다. 위에서 skip개는 뺀다(고정 공지 등)
     for parser in PARSERS:
-        items = parser(page, base_url)
+        items = parser(page, base_url, skip + limit)
         if items:
-            return items
+            return items[skip:]
     return []
+
+
+def find_notice(panel_id, url):
+    for panel in load_dashboard()["panels"]:
+        if panel["id"] == panel_id:
+            return next((notice for notice in panel["notices"] if notice["url"] == url), None)
+    return None
+
+
+# ---- HTTP ----
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -203,7 +454,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_file(self, path, content_type):
+    def send_file(self, path, content_type, headers=()):
         try:
             with open(path, "rb") as f:
                 body = f.read()
@@ -214,40 +465,68 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
-    def do_PUT(self):
-        filename = LISTS.get(urllib.parse.urlparse(self.path).path)
-        if not filename:
-            self.send_json(404, {"error": "not found"})
-            return
+    def read_json(self):
         # JSON 타입만 받아서 다른 웹사이트가 몰래 요청하는 것(CSRF) 차단
         if self.headers.get_content_type() != "application/json":
             self.send_json(415, {"error": "json required"})
-            return
+            return None
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 65536:
+            if not 0 < length <= MAX_BODY_BYTES:
                 raise ValueError("bad length")
-            items = clean_list(json.loads(self.rfile.read(length)))
+            return json.loads(self.rfile.read(length))
+        except ValueError as e:
+            self.send_json(400, {"error": str(e)})
+            return None
+
+    def do_PUT(self):
+        if urllib.parse.urlparse(self.path).path != "/api/dashboard":
+            self.send_json(404, {"error": "not found"})
+            return
+        data = self.read_json()
+        if data is None:
+            return
+        try:
+            dashboard = clean_dashboard(data)
         except ValueError as e:
             self.send_json(400, {"error": str(e)})
             return
-        save_list(filename, items)
-        self.send_json(200, items)
+        save_dashboard(dashboard)
+        self.send_json(200, dashboard)
+
+    def do_POST(self):
+        if urllib.parse.urlparse(self.path).path != "/api/icon":
+            self.send_json(404, {"error": "not found"})
+            return
+        data = self.read_json()
+        if data is None:
+            return
+        try:
+            site_url = clean_url(data.get("url") if isinstance(data, dict) else None)
+            icon_url = clean_url(data["icon"]) if data.get("icon") else ""
+        except ValueError as e:
+            self.send_json(400, {"error": str(e)})
+            return
+        self.send_json(200, {"icon": cache_icon(site_url, icon_url)})
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
 
-        if parsed.path in LISTS:
-            self.send_json(200, load_list(LISTS[parsed.path]))
+        if parsed.path == "/api/dashboard":
+            self.send_json(200, load_dashboard())
             return
 
         if parsed.path == "/api/notice":
-            url = urllib.parse.parse_qs(parsed.query).get("url", [""])[0]
-            # 등록된 공지 주소만 가져온다
-            if url not in (item["url"] for item in load_list(LISTS["/api/notices"])):
+            query = urllib.parse.parse_qs(parsed.query)
+            url = query.get("url", [""])[0]
+            # 패널에 등록된 공지만 가져온다
+            notice = find_notice(query.get("panel", [""])[0], url)
+            if not notice:
                 self.send_json(400, {"error": "unknown notice"})
                 return
             try:
@@ -255,11 +534,26 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError, http.client.HTTPException):
                 self.send_json(502, {"error": "불러오기 실패"})
                 return
-            items = parse_notice(page, url)
+            items = parse_notice(page, url, notice["limit"], notice["skip"])
             if items:
                 self.send_json(200, {"items": items})
             else:
                 self.send_json(422, {"error": "공지가 없거나 지원하지 않는 게시판"})
+            return
+
+        icon = ICON_PATH.fullmatch(parsed.path)
+        if icon:
+            name = icon.group(1)
+            # 이름이 내용의 해시라 바뀌지 않는다. SVG 안의 스크립트는 막는다
+            self.send_file(
+                data_path("icons", name),
+                ICON_TYPES[name.rsplit(".", 1)[1]],
+                (
+                    ("Cache-Control", "public, max-age=31536000, immutable"),
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+                ),
+            )
             return
 
         # 정적 파일 서빙
