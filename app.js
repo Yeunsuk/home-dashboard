@@ -1,11 +1,14 @@
-// 서비스와 공지는 패널마다 따로 있다. 전체 구조는 서버의 /api/dashboard 하나로 주고받는다
+// 서비스 패널과 공지 패널은 따로 있고, 화면에서 각각 고른다. 전체는 /api/dashboard 하나로 주고받는다
 const KINDS = {
-  services: { label: "서비스", sizeKey: "service", placeholder: "192.168.0.10:8096" },
-  notices: { label: "공지", sizeKey: "notice", placeholder: "https://example.com/notice.do" },
+  services: { label: "서비스", key: "servicePanels", field: "service", placeholder: "192.168.0.10:8096" },
+  notices: { label: "공지", key: "noticePanels", field: "notice", placeholder: "https://example.com/notice.do" },
 };
-const SIZE_FIELDS = ["serviceWidth", "serviceHeight", "noticeWidth", "noticeHeight"];
 
-const state = { dashboard: null, panelId: localStorage.getItem("panel") };
+const state = {
+  dashboard: null,
+  // 보고 있는 패널은 브라우저마다 기억한다
+  panelIds: Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, localStorage.getItem(`${kind}Panel`)])),
+};
 // 불러온 공지는 다시 그릴 때 재사용하고, ↻를 누를 때만 새로 가져온다
 const noticeCache = new Map();
 
@@ -17,14 +20,18 @@ function el(tag, props = {}, children = []) {
   return node;
 }
 
-function currentPanel() {
-  const { panels } = state.dashboard;
-  return panels.find((panel) => panel.id === state.panelId) || panels[0];
+function panelsOf(kind, dashboard = state.dashboard) {
+  return dashboard[KINDS[kind].key];
 }
 
-function setPanel(id) {
-  state.panelId = id;
-  localStorage.setItem("panel", id);
+function currentPanel(kind) {
+  const panels = panelsOf(kind);
+  return panels.find((panel) => panel.id === state.panelIds[kind]) || panels[0];
+}
+
+function setPanel(kind, id) {
+  state.panelIds[kind] = id;
+  localStorage.setItem(`${kind}Panel`, id);
   render();
 }
 
@@ -44,15 +51,15 @@ async function save(next) {
   render();
 }
 
-// 지금 패널만 바꾼 대시보드
-function withPanel(change) {
-  const id = currentPanel().id;
-  const panels = state.dashboard.panels.map((panel) => (panel.id === id ? { ...panel, ...change } : panel));
-  return { ...state.dashboard, panels };
+// 지금 보고 있는 kind 패널만 바꾼 대시보드
+function withPanel(kind, change, dashboard = state.dashboard) {
+  const id = currentPanel(kind).id;
+  const panels = panelsOf(kind, dashboard).map((panel) => (panel.id === id ? { ...panel, ...change } : panel));
+  return { ...dashboard, [KINDS[kind].key]: panels };
 }
 
 function withItems(kind, change) {
-  return withPanel({ [kind]: change(currentPanel()[kind]) });
+  return withPanel(kind, { items: change(currentPanel(kind).items) });
 }
 
 // ---- 카드 ----
@@ -129,7 +136,8 @@ async function loadNotice(panelId, item, listEl, btn) {
   btn.disabled = false;
 }
 
-function noticeCard(item, index, panelId) {
+function noticeCard(item, index) {
+  const panelId = currentPanel("notices").id;
   const list = el("div", { className: "notice", textContent: "불러오는 중..." });
   const refresh = actionButton("↻", "새로고침", () => loadNotice(panelId, item, list, refresh));
   const title = el("a", { className: "notice-title", href: item.url, target: "_blank", rel: "noopener", textContent: item.name });
@@ -143,35 +151,64 @@ function noticeCard(item, index, panelId) {
   return card;
 }
 
-// 글자 크기와 카드 크기. 옵션 창에서 미리 볼 때도 쓴다
-function applyLayout({ fontSize, ...sizes }) {
-  document.documentElement.style.fontSize = `${fontSize}px`;
-  for (const [kind, { sizeKey }] of Object.entries(KINDS)) {
-    $(kind).style.setProperty("--card-w", `${sizes[`${sizeKey}Width`]}px`);
-    $(kind).style.setProperty("--card-h", `${sizes[`${sizeKey}Height`]}px`);
+// 줄마다 개수 맞추기: 한 줄에 들어가는 최대 개수로 필요한 줄 수를 구하고, 그 줄 수에 고르게 나눈다
+// 예) 14개, 한 줄 최대 11개 -> 2줄 -> 7개씩
+function fitColumns(kind) {
+  const grid = $(kind);
+  if (grid.dataset.balance !== "true") return;
+  const count = Math.max(1, currentPanel(kind).items.length);
+  const style = getComputedStyle(grid);
+  const cardWidth = parseFloat(style.getPropertyValue("--card-w"));
+  const gap = parseFloat(style.columnGap) || 0;
+  const perRow = Math.max(1, Math.floor((grid.clientWidth + gap) / (cardWidth + gap)));
+  const rows = Math.ceil(count / perRow);
+  grid.style.setProperty("--cols", Math.ceil(count / rows));
+}
+
+// 글자 크기, 카드 크기, 줄 맞추기. 옵션 창에서 미리 볼 때도 쓴다
+function applyLayout(layout) {
+  document.documentElement.style.fontSize = `${layout.fontSize}px`;
+  for (const [kind, { field }] of Object.entries(KINDS)) {
+    const grid = $(kind);
+    grid.style.setProperty("--card-w", `${layout[`${field}Width`]}px`);
+    grid.style.setProperty("--card-h", `${layout[`${field}Height`]}px`);
+    grid.dataset.balance = layout[`${field}Balance`];
+    fitColumns(kind);
   }
 }
 
+// 화면 폭이 바뀌면 다시 계산한다
+const resizeObserver = new ResizeObserver((entries) => entries.forEach((entry) => fitColumns(entry.target.id)));
+Object.keys(KINDS).forEach((kind) => resizeObserver.observe($(kind)));
+
 function savedLayout() {
-  return { ...currentPanel(), fontSize: state.dashboard.fontSize };
+  const layout = { fontSize: state.dashboard.fontSize };
+  for (const [kind, { field }] of Object.entries(KINDS)) {
+    const panel = currentPanel(kind);
+    Object.assign(layout, {
+      [`${field}Width`]: panel.width,
+      [`${field}Height`]: panel.height,
+      [`${field}Balance`]: panel.balance,
+    });
+  }
+  return layout;
 }
 
 function render() {
-  const panel = currentPanel();
-  applyLayout(savedLayout());
-  $("panel-name").textContent = panel.name;
-
   for (const [kind, { label }] of Object.entries(KINDS)) {
-    const grid = $(kind);
-    const cards = panel[kind].map((item, index) =>
-      kind === "services" ? serviceCard(item, index) : noticeCard(item, index, panel.id)
-    );
+    const panel = currentPanel(kind);
+    document.querySelector(`.panel-picker[data-kind="${kind}"] .panel-btn`).textContent = `${panel.name} ▾`;
+
+    const cards = panel.items.map((item, index) => (kind === "services" ? serviceCard(item, index) : noticeCard(item, index)));
     const add = el("button", { type: "button", className: "card add-card", textContent: `+ ${label} 추가` });
     add.addEventListener("click", () => openItemDialog(kind));
-    grid.replaceChildren(...cards, add);
-    // 비어 있는 구역은 편집할 때만 보인다
-    $(`${kind}-section`).classList.toggle("empty", cards.length === 0);
+    const hint = el("p", { className: "empty-hint view-only", textContent: "빈 패널. 편집을 눌러 추가한다." });
+    $(kind).replaceChildren(...cards, ...(cards.length ? [] : [hint]), add);
+    // 패널이 하나뿐이고 비어 있으면 편집할 때만 구역을 보여 준다
+    $(`${kind}-section`).classList.toggle("empty", cards.length === 0 && panelsOf(kind).length === 1);
   }
+  // 카드를 그린 뒤에 열 수를 계산한다
+  applyLayout(savedLayout());
 }
 
 // 닫기 버튼 공통 처리
@@ -181,10 +218,14 @@ document.querySelectorAll("[data-close]").forEach((btn) =>
 
 // ---- 편집 ----
 
-$("edit-btn").addEventListener("click", (e) => {
-  const editing = document.body.classList.toggle("editing");
-  e.currentTarget.setAttribute("aria-pressed", editing);
-});
+const editBtn = $("edit-btn");
+
+function setEditing(on) {
+  document.body.classList.toggle("editing", on);
+  editBtn.setAttribute("aria-pressed", on);
+}
+
+editBtn.addEventListener("click", () => setEditing(!document.body.classList.contains("editing")));
 
 // 서비스, 공지 추가와 수정
 const itemDialog = $("item-dialog");
@@ -200,7 +241,7 @@ function setSection(selector, on) {
 
 function openItemDialog(kind, index) {
   editing = { kind, index };
-  const item = index === undefined ? null : currentPanel()[kind][index];
+  const item = index === undefined ? null : currentPanel(kind).items[index];
   const { elements } = itemForm;
   itemForm.reset();
   $("item-title").textContent = `${KINDS[kind].label} ${item ? "수정" : "추가"}`;
@@ -240,7 +281,7 @@ itemForm.addEventListener("submit", async (e) => {
   submit.disabled = true;
   submit.textContent = kind === "services" ? "아이콘 받는 중..." : "저장 중...";
   try {
-    const old = index === undefined ? null : currentPanel()[kind][index];
+    const old = index === undefined ? null : currentPanel(kind).items[index];
     const item = await buildItem(kind, old);
     await save(withItems(kind, (items) => (old ? items.map((it, i) => (i === index ? item : it)) : [...items, item])));
     itemDialog.close();
@@ -252,14 +293,19 @@ itemForm.addEventListener("submit", async (e) => {
   }
 });
 
-// ---- 옵션: 글자 크기, 카드 크기, 패널 추가 ----
+// ---- 옵션: 글자 크기, 패널 이름과 카드 크기, 패널 추가와 삭제 ----
 
 const optionsDialog = $("options-dialog");
 const optionsForm = $("options-form");
+const SIZE_FIELDS = ["serviceWidth", "serviceHeight", "noticeWidth", "noticeHeight"];
+const FLAG_FIELDS = ["serviceBalance", "noticeBalance"];
 
 function optionValues() {
   const { elements } = optionsForm;
-  return Object.fromEntries(["fontSize", ...SIZE_FIELDS].map((name) => [name, Number(elements[name].value)]));
+  return {
+    ...Object.fromEntries(["fontSize", ...SIZE_FIELDS].map((name) => [name, Number(elements[name].value)])),
+    ...Object.fromEntries(FLAG_FIELDS.map((name) => [name, elements[name].checked])),
+  };
 }
 
 // 범위 안의 값만 미리 보여 준다
@@ -277,8 +323,11 @@ $("options-btn").addEventListener("click", () => {
   const { elements } = optionsForm;
   const saved = savedLayout();
   for (const name of ["fontSize", ...SIZE_FIELDS]) elements[name].value = saved[name];
-  elements.panelName.value = currentPanel().name;
-  $("delete-panel-btn").disabled = state.dashboard.panels.length === 1;
+  for (const name of FLAG_FIELDS) elements[name].checked = saved[name];
+  for (const [kind, { field }] of Object.entries(KINDS)) {
+    elements[`${field}Name`].value = currentPanel(kind).name;
+    optionsForm.querySelector(`[data-delete="${kind}"]`).disabled = panelsOf(kind).length === 1;
+  }
   previewOptions();
   optionsDialog.showModal();
 });
@@ -289,83 +338,99 @@ optionsDialog.addEventListener("close", () => applyLayout(savedLayout()));
 
 optionsForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const { fontSize, ...sizes } = optionValues();
-  const name = optionsForm.elements.panelName.value.trim();
-  save({ ...withPanel({ ...sizes, name }), fontSize })
+  const values = optionValues();
+  let next = { ...state.dashboard, fontSize: values.fontSize };
+  for (const [kind, { field }] of Object.entries(KINDS)) {
+    next = withPanel(
+      kind,
+      {
+        name: optionsForm.elements[`${field}Name`].value.trim(),
+        width: values[`${field}Width`],
+        height: values[`${field}Height`],
+        balance: values[`${field}Balance`],
+      },
+      next
+    );
+  }
+  save(next)
     .then(() => optionsDialog.close())
     .catch(() => alert("옵션 저장 실패"));
 });
 
-$("add-panel-btn").addEventListener("click", () => {
-  const { panels } = state.dashboard;
-  const panel = {
-    id: `p-${Date.now().toString(36)}`,
-    name: `패널 ${panels.length + 1}`,
-    // 새 패널은 지금 패널의 카드 크기를 이어받는다
-    ...Object.fromEntries(SIZE_FIELDS.map((name) => [name, currentPanel()[name]])),
-    services: [],
-    notices: [],
-  };
-  save({ ...state.dashboard, panels: [...panels, panel] })
-    .then(() => {
-      optionsDialog.close();
-      setPanel(panel.id);
-      // 빈 패널이므로 바로 추가할 수 있게 편집을 켠다
-      if (!document.body.classList.contains("editing")) $("edit-btn").click();
-    })
-    .catch(() => alert("패널 추가 실패. 패널은 20개까지 만들 수 있음."));
-});
+optionsForm.querySelectorAll("[data-add]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const kind = btn.dataset.add;
+    const panels = panelsOf(kind);
+    const { width, height, balance } = currentPanel(kind);
+    // 새 패널은 지금 패널의 카드 크기와 줄 맞추기를 이어받는다
+    const panel = { id: `p-${Date.now().toString(36)}`, name: `${KINDS[kind].label} ${panels.length + 1}`, width, height, balance, items: [] };
+    save({ ...state.dashboard, [KINDS[kind].key]: [...panels, panel] })
+      .then(() => {
+        optionsDialog.close();
+        setPanel(kind, panel.id);
+        // 빈 패널이므로 바로 추가할 수 있게 편집을 켠다
+        setEditing(true);
+      })
+      .catch(() => alert("패널 추가 실패. 패널은 종류마다 20개까지 만들 수 있음."));
+  })
+);
 
-$("delete-panel-btn").addEventListener("click", () => {
-  const panel = currentPanel();
-  if (!confirm(`"${panel.name}" 패널을 삭제할까? 패널 안의 서비스와 공지도 함께 지워짐.`)) return;
-  const panels = state.dashboard.panels.filter((p) => p.id !== panel.id);
-  save({ ...state.dashboard, panels })
-    .then(() => {
-      optionsDialog.close();
-      setPanel(panels[0].id);
-    })
-    .catch(() => alert("패널 삭제 실패"));
-});
+optionsForm.querySelectorAll("[data-delete]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const kind = btn.dataset.delete;
+    const panel = currentPanel(kind);
+    if (!confirm(`${KINDS[kind].label} 패널 "${panel.name}"을 삭제할까? 안의 ${KINDS[kind].label}도 함께 지워짐.`)) return;
+    const panels = panelsOf(kind).filter((p) => p.id !== panel.id);
+    save({ ...state.dashboard, [KINDS[kind].key]: panels })
+      .then(() => {
+        optionsDialog.close();
+        setPanel(kind, panels[0].id);
+      })
+      .catch(() => alert("패널 삭제 실패"));
+  })
+);
 
-// ---- 패널 선택: 목록에서 고르면 바로 바뀐다 ----
+// ---- 패널 선택: 구역마다 목록에서 고르면 바로 바뀐다 ----
 
-const panelBtn = $("panel-btn");
-const panelMenu = $("panel-menu");
-
-function closePanelMenu() {
-  panelMenu.hidden = true;
-  panelBtn.setAttribute("aria-expanded", "false");
+function closePanelMenus() {
+  document.querySelectorAll(".panel-picker").forEach((picker) => {
+    picker.querySelector(".panel-menu").hidden = true;
+    picker.querySelector(".panel-btn").setAttribute("aria-expanded", "false");
+  });
 }
 
-panelBtn.addEventListener("click", () => {
-  if (!panelMenu.hidden) return closePanelMenu();
-  const current = currentPanel().id;
-  panelMenu.replaceChildren(
-    ...state.dashboard.panels.map((panel) => {
-      const item = el("button", { type: "button", role: "menuitemradio", textContent: panel.name });
-      item.setAttribute("aria-checked", panel.id === current);
-      item.addEventListener("click", () => {
-        closePanelMenu();
-        if (panel.id !== current) setPanel(panel.id);
-      });
-      return item;
-    })
-  );
-  panelMenu.hidden = false;
-  panelBtn.setAttribute("aria-expanded", "true");
-  panelMenu.querySelector('[aria-checked="true"]')?.focus();
+document.querySelectorAll(".panel-picker").forEach((picker) => {
+  const kind = picker.dataset.kind;
+  const btn = picker.querySelector(".panel-btn");
+  const menu = picker.querySelector(".panel-menu");
+  btn.addEventListener("click", () => {
+    const wasOpen = !menu.hidden;
+    closePanelMenus();
+    if (wasOpen) return;
+    const current = currentPanel(kind).id;
+    menu.replaceChildren(
+      ...panelsOf(kind).map((panel) => {
+        const item = el("button", { type: "button", role: "menuitemradio", textContent: panel.name });
+        item.setAttribute("aria-checked", panel.id === current);
+        item.addEventListener("click", () => {
+          closePanelMenus();
+          if (panel.id !== current) setPanel(kind, panel.id);
+        });
+        return item;
+      })
+    );
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    menu.querySelector('[aria-checked="true"]')?.focus();
+  });
 });
 
 // 바깥을 누르거나 Esc를 누르면 닫는다
 document.addEventListener("click", (e) => {
-  if (!panelMenu.hidden && !e.target.closest(".panel-picker")) closePanelMenu();
+  if (!e.target.closest(".panel-picker")) closePanelMenus();
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !panelMenu.hidden) {
-    closePanelMenu();
-    panelBtn.focus();
-  }
+  if (e.key === "Escape") closePanelMenus();
 });
 
 // ---- 시작 ----

@@ -121,28 +121,53 @@ def clean_notice(item):
     }
 
 
+def clean_flag(value, default=False):
+    value = default if value is None else value
+    if not isinstance(value, bool):
+        raise ValueError("invalid option")
+    return value
+
+
 def clean_items(data, clean):
     if not isinstance(data, list) or len(data) > MAX_ITEMS:
         raise ValueError("invalid items")
     return [clean(item) for item in data]
 
 
-def clean_card_size(panel, kind):
-    old = panel.get(f"{kind}Size", "m")
-    width, height = OLD_SIZES[kind].get(old if isinstance(old, str) else "m", OLD_SIZES[kind]["m"])
-    return {
-        f"{kind}Width": clean_choice(panel.get(f"{kind}Width"), CARD_WIDTHS, width),
-        f"{kind}Height": clean_choice(panel.get(f"{kind}Height"), CARD_HEIGHTS, height),
-    }
+# 서비스 패널과 공지 패널은 따로 있다. 대시보드 키 -> (카드 종류, 항목 검사)
+PANEL_KINDS = {
+    "servicePanels": ("service", clean_service),
+    "noticePanels": ("notice", clean_notice),
+}
 
 
-def clean_dashboard(data):
-    # 글자 크기는 모든 패널에, 나머지는 패널마다 따로 둔다
-    if not isinstance(data, dict):
-        raise ValueError("object required")
-    panels = data.get("panels")
+def split_old_panels(panels):
+    # 예전에는 한 패널에 서비스와 공지가 함께 있었다. 같은 이름의 서비스 패널, 공지 패널로 나눈다
+    if not isinstance(panels, list):
+        raise ValueError("invalid panels")
+    split = {key: [] for key in PANEL_KINDS}
+    for panel in panels:
+        if not isinstance(panel, dict):
+            raise ValueError("object required")
+        for key, (kind, _) in PANEL_KINDS.items():
+            size = panel.get(f"{kind}Size", "m")
+            width, height = OLD_SIZES[kind].get(size if isinstance(size, str) else "m", OLD_SIZES[kind]["m"])
+            split[key].append(
+                {
+                    "id": panel.get("id"),
+                    "name": panel.get("name"),
+                    "width": panel.get(f"{kind}Width", width),
+                    "height": panel.get(f"{kind}Height", height),
+                    "items": panel.get(f"{kind}s", []),
+                }
+            )
+    return split
+
+
+def clean_panels(panels, kind, clean):
     if not isinstance(panels, list) or not 0 < len(panels) <= MAX_PANELS:
         raise ValueError("invalid panels")
+    width, height = OLD_SIZES[kind]["m"]
     cleaned, ids = [], set()
     for panel in panels:
         if not isinstance(panel, dict):
@@ -155,13 +180,26 @@ def clean_dashboard(data):
             {
                 "id": panel_id,
                 "name": clean_name(panel.get("name"), 40),
-                **clean_card_size(panel, "service"),
-                **clean_card_size(panel, "notice"),
-                "services": clean_items(panel.get("services", []), clean_service),
-                "notices": clean_items(panel.get("notices", []), clean_notice),
+                "width": clean_choice(panel.get("width"), CARD_WIDTHS, width),
+                "height": clean_choice(panel.get("height"), CARD_HEIGHTS, height),
+                # 켜면 줄마다 카드 개수를 고르게 나눈다
+                "balance": clean_flag(panel.get("balance")),
+                "items": clean_items(panel.get("items", []), clean),
             }
         )
-    return {"fontSize": clean_choice(data.get("fontSize"), FONT_SIZES, 16), "panels": cleaned}
+    return cleaned
+
+
+def clean_dashboard(data):
+    # 글자 크기는 화면 전체에, 카드 크기와 항목은 패널마다 둔다
+    if not isinstance(data, dict):
+        raise ValueError("object required")
+    if "panels" in data and not any(key in data for key in PANEL_KINDS):
+        data = {**data, **split_old_panels(data["panels"])}
+    return {
+        "fontSize": clean_choice(data.get("fontSize"), FONT_SIZES, 16),
+        **{key: clean_panels(data.get(key), kind, clean) for key, (kind, clean) in PANEL_KINDS.items()},
+    }
 
 
 def old_items(filename, clean):
@@ -203,7 +241,7 @@ def load_dashboard():
     if data is None:
         return old_dashboard()
     try:
-        # 예전 형식(카드 크기 s/m/l)도 지금 형식으로 맞춘다
+        # 예전 형식(한 패널에 서비스와 공지, 카드 크기 s/m/l)도 지금 형식으로 맞춘다
         return clean_dashboard(data)
     except ValueError:
         return data
@@ -218,8 +256,8 @@ def save_dashboard(dashboard):
 def remove_unused_icons(dashboard):
     used = {
         ICON_PATH.fullmatch(service["icon"]).group(1)
-        for panel in dashboard["panels"]
-        for service in panel["services"]
+        for panel in dashboard["servicePanels"]
+        for service in panel["items"]
         if service["icon"]
     }
     try:
@@ -454,9 +492,9 @@ def parse_notice(page, base_url, limit=5, skip=0):
 
 
 def find_notice(panel_id, url):
-    for panel in load_dashboard()["panels"]:
+    for panel in load_dashboard()["noticePanels"]:
         if panel["id"] == panel_id:
-            return next((notice for notice in panel["notices"] if notice["url"] == url), None)
+            return next((notice for notice in panel["items"] if notice["url"] == url), None)
     return None
 
 

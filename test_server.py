@@ -13,6 +13,15 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
 
 def panel(**change):
+    return {"id": "main", "name": "기본", "items": [], **change}
+
+
+def board(services=None, notices=None, **extra):
+    return {"servicePanels": services or [panel()], "noticePanels": notices or [panel()], **extra}
+
+
+def old_panel(**change):
+    # 서비스와 공지가 한 패널에 있던 예전 형식
     return {"id": "main", "name": "기본", "services": [], "notices": [], **change}
 
 
@@ -51,16 +60,22 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(self.request("GET", path)[0], 404, path)
 
     def test_default_dashboard(self):
-        self.assertEqual([p["name"] for p in self.dashboard()["panels"]], ["기본"])
+        dashboard = self.dashboard()
+        self.assertEqual([p["name"] for p in dashboard["servicePanels"]], ["기본"])
+        self.assertEqual([p["name"] for p in dashboard["noticePanels"]], ["기본"])
 
-    def test_old_lists_move_into_default_panel(self):
+    def test_old_lists_move_into_default_panels(self):
         with open(os.path.join(self.data_dir, "services.json"), "w", encoding="utf-8") as f:
             json.dump([{"name": "영화", "url": "http://192.168.0.10:8096", "icon": "https://x/i.png"}], f)
         with open(os.path.join(self.data_dir, "notices.json"), "w", encoding="utf-8") as f:
             json.dump([{"name": "공지", "url": "https://example.com/n"}, {"name": "", "url": "bad"}], f)
-        main = self.dashboard()["panels"][0]
-        self.assertEqual(main["services"], [{"name": "영화", "url": "http://192.168.0.10:8096", "icon": ""}])
-        self.assertEqual(main["notices"], [{"name": "공지", "url": "https://example.com/n", "limit": 5, "skip": 0}])
+        dashboard = self.dashboard()
+        self.assertEqual(
+            dashboard["servicePanels"][0]["items"], [{"name": "영화", "url": "http://192.168.0.10:8096", "icon": ""}]
+        )
+        self.assertEqual(
+            dashboard["noticePanels"][0]["items"], [{"name": "공지", "url": "https://example.com/n", "limit": 5, "skip": 0}]
+        )
 
     def test_old_settings_panels_are_kept(self):
         for name, data in (
@@ -75,62 +90,75 @@ class ServerTest(unittest.TestCase):
                 json.dump(data, f)
         dashboard = self.dashboard()
         self.assertEqual(dashboard["fontSize"], 14)
-        main, school = dashboard["panels"]
-        self.assertEqual(([s["name"] for s in main["services"]], main["notices"]), (["DNS"], []))
+        main, school = dashboard["servicePanels"]
         # 예전 '작게'는 px로 바뀐다
-        self.assertEqual((main["serviceWidth"], main["serviceHeight"], main["noticeWidth"]), (150, 100, 260))
-        self.assertEqual((school["name"], school["services"], [n["name"] for n in school["notices"]]), ("학교", [], ["공지"]))
+        self.assertEqual(([s["name"] for s in main["items"]], main["width"], main["height"]), (["DNS"], 150, 100))
+        self.assertEqual((school["name"], school["items"]), ("학교", []))
+        main, school = dashboard["noticePanels"]
+        self.assertEqual((main["items"], main["width"]), ([], 260))
+        self.assertEqual([n["name"] for n in school["items"]], ["공지"])
+
+    def test_combined_panels_are_split(self):
+        with open(os.path.join(self.data_dir, "dashboard.json"), "w", encoding="utf-8") as f:
+            json.dump({"fontSize": 16, "panels": [
+                old_panel(serviceWidth=180, notices=[{"name": "공지", "url": "https://example.com/n"}]),
+                old_panel(id="p-2", name="학교", serviceSize="l", noticeSize="s"),
+            ]}, f)
+        dashboard = self.dashboard()
+        self.assertNotIn("panels", dashboard)
+        services = dashboard["servicePanels"]
+        notices = dashboard["noticePanels"]
+        self.assertEqual([(p["id"], p["name"], p["width"], p["height"]) for p in services],
+                         [("main", "기본", 180, 130), ("p-2", "학교", 300, 170)])
+        self.assertEqual([(p["id"], p["width"], p["height"], len(p["items"])) for p in notices],
+                         [("main", 260, 200, 1), ("p-2", 200, 180, 0)])
 
     def test_dashboard_is_saved(self):
-        dashboard = {
-            "fontSize": 18,
-            "panels": [
-                panel(serviceWidth=180, serviceHeight=90, services=[{"name": "영화", "url": "http://192.168.0.10:8096"}]),
-                panel(id="p-2", name="학교", notices=[{"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2}]),
+        dashboard = board(
+            services=[panel(width=180, height=90, balance=True, items=[{"name": "영화", "url": "http://192.168.0.10:8096"}])],
+            notices=[
+                panel(),
+                panel(id="p-2", name="학교", items=[{"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2}]),
             ],
-        }
+            fontSize=18,
+        )
         status, body = self.put(dashboard)
         self.assertEqual(status, 200)
         saved = self.dashboard()
         self.assertEqual(saved, json.loads(body))
-        self.assertEqual(saved["panels"][0]["services"][0]["icon"], "")
+        service = saved["servicePanels"][0]
+        self.assertEqual((service["width"], service["height"], service["balance"]), (180, 90, True))
+        self.assertEqual(service["items"][0]["icon"], "")
+        self.assertFalse(saved["noticePanels"][0]["balance"])
+        self.assertEqual([p["name"] for p in saved["noticePanels"]], ["기본", "학교"])
         self.assertEqual(
-            [saved["panels"][0][k] for k in ("serviceWidth", "serviceHeight", "noticeWidth", "noticeHeight")],
-            [180, 90, 260, 200],
+            saved["noticePanels"][1]["items"][0], {"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2}
         )
-        self.assertEqual(saved["panels"][1]["notices"][0], {"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2})
 
     def test_bad_dashboard_is_rejected(self):
         notice = {"name": "공지", "url": "https://example.com/n"}
         for bad in (
             [],
-            {"fontSize": 40, "panels": [panel()]},
-            {"panels": []},
-            {"panels": [panel(id="Bad id")]},
-            {"panels": [panel(), panel()]},
-            {"panels": [panel(serviceWidth=50)]},
-            {"panels": [panel(noticeHeight=900)]},
-            {"panels": [panel(serviceHeight="120")]},
-            {"panels": [panel(services=[{"name": "x", "url": "javascript:alert(1)"}])]},
-            {"panels": [panel(services=[{"name": "x", "url": "http://a", "icon": "https://evil/i.png"}])]},
-            {"panels": [panel(notices=[{**notice, "limit": 0}])]},
-            {"panels": [panel(notices=[{**notice, "skip": 21}])]},
-            {"panels": [panel(notices=[{**notice, "limit": "5"}])]},
+            board(fontSize=40),
+            {"servicePanels": [], "noticePanels": [panel()]},
+            board(services=[panel(id="Bad id")]),
+            board(notices=[panel(), panel()]),
+            board(services=[panel(width=50)]),
+            board(notices=[panel(height=900)]),
+            board(services=[panel(height="120")]),
+            board(services=[panel(balance=1)]),
+            board(services=[panel(items=[{"name": "x", "url": "javascript:alert(1)"}])]),
+            board(services=[panel(items=[{"name": "x", "url": "http://a", "icon": "https://evil/i.png"}])]),
+            board(notices=[panel(items=[{**notice, "limit": 0}])]),
+            board(notices=[panel(items=[{**notice, "skip": 21}])]),
+            board(notices=[panel(items=[{**notice, "limit": "5"}])]),
+            board(notices=[panel(items=[{"url": "https://example.com/n"}])]),
         ):
             self.assertEqual(self.put(bad)[0], 400, bad)
-        self.assertEqual(self.put({"panels": [panel()]}, "text/plain")[0], 415)
-
-    def test_old_size_names_become_pixels(self):
-        with open(os.path.join(self.data_dir, "dashboard.json"), "w", encoding="utf-8") as f:
-            json.dump({"fontSize": 16, "panels": [panel(serviceSize="l", noticeSize="s")]}, f)
-        main = self.dashboard()["panels"][0]
-        self.assertNotIn("serviceSize", main)
-        self.assertEqual(
-            [main[k] for k in ("serviceWidth", "serviceHeight", "noticeWidth", "noticeHeight")], [300, 170, 200, 180]
-        )
+        self.assertEqual(self.put(board(), "text/plain")[0], 415)
 
     def test_unregistered_notice_is_not_fetched(self):
-        self.put({"panels": [panel(notices=[{"name": "공지", "url": "https://example.com/n"}])]})
+        self.put(board(notices=[panel(items=[{"name": "공지", "url": "https://example.com/n"}])]))
         with mock.patch.object(server, "fetch") as fetch:
             for query in ("panel=main&url=https://example.com/other", "panel=nope&url=https://example.com/n"):
                 self.assertEqual(self.request("GET", "/api/notice?" + query)[0], 400, query)
@@ -138,7 +166,7 @@ class ServerTest(unittest.TestCase):
 
     def test_notice_limit_and_skip(self):
         url = "https://example.com/n"
-        self.put({"panels": [panel(notices=[{"name": "공지", "url": url, "limit": 2, "skip": 1}])]})
+        self.put(board(notices=[panel(items=[{"name": "공지", "url": url, "limit": 2, "skip": 1}])]))
         page = "".join(
             f'<a href="?mode=view&amp;no={i}" title="t"><span>T{i}</span></a><span class="b-date">2026.12.2{i}</span>'
             for i in range(5)
@@ -164,9 +192,9 @@ class ServerTest(unittest.TestCase):
         status, body = self.request("GET", icon)
         self.assertEqual((status, body), (200, PNG))
 
-        self.put({"panels": [panel(services=[{"name": "s", "url": site, "icon": icon}])]})
+        self.put(board(services=[panel(items=[{"name": "s", "url": site, "icon": icon}])]))
         self.assertEqual(self.request("GET", icon)[0], 200)
-        self.put({"panels": [panel()]})
+        self.put(board())
         self.assertEqual(self.request("GET", icon)[0], 404)
 
     def test_icon_must_be_an_image(self):

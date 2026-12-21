@@ -62,7 +62,7 @@ h1 {
 .panel-menu {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  left: 0;
   z-index: 10;
   min-width: 100%;
   max-height: 60vh;
@@ -214,18 +214,33 @@ dialog input[type="range"] {
   padding: 0;
 }
 
-.size-row {
-  display: flex;
-  gap: 8px;
+.panel-options {
   border: 1px solid #2a2e37;
   border-radius: 6px;
   margin: 0 0 12px;
-  padding: 6px 10px 0;
+  padding: 8px 10px 0;
 }
 
-.size-row legend {
+.panel-options legend {
   font-size: 0.8125rem;
   padding: 0 4px;
+}
+
+dialog label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+dialog label.check input {
+  display: inline;
+  width: auto;
+  margin: 0;
+}
+
+.size-row {
+  display: flex;
+  gap: 8px;
 }
 
 .size-row label {
@@ -244,7 +259,7 @@ dialog output {
 
 .wide-btn {
   width: 100%;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
   padding: 8px;
   background: none;
   color: var(--text);
@@ -295,9 +310,46 @@ dialog output {
   color: white;
 }
 
-h2 {
+/* 구역 제목 옆에 패널 선택 */
+.section-head {
   max-width: 1100px;
   margin: 32px auto 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.panel-btn {
+  background: none;
+  border: 1px solid #2a2e37;
+  border-radius: 999px;
+  padding: 3px 10px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.panel-btn:hover,
+.panel-btn[aria-expanded="true"] {
+  background: var(--card);
+  border-color: var(--accent);
+}
+
+.empty-hint {
+  grid-column: 1 / -1;
+  align-self: center;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+body.editing .view-only {
+  display: none;
+}
+
+h2 {
+  margin: 0;
   font-size: 0.9375rem;
   font-weight: 600;
   color: var(--muted);
@@ -323,9 +375,15 @@ h2 {
   --pad: clamp(8px, calc(min(var(--card-w), var(--card-h)) * 0.12), 24px);
   grid-template-columns: repeat(auto-fill, min(var(--card-w), 100%));
   grid-auto-rows: var(--card-h);
+  justify-content: start;
   gap: 16px;
   max-width: 1100px;
   margin: 0 auto;
+}
+
+/* 줄마다 개수 맞추기: 열 수(--cols)는 화면 폭과 카드 수로 계산한다 */
+.grid[data-balance="true"] {
+  grid-template-columns: repeat(var(--cols, 1), min(var(--card-w), 100%));
 }
 
 .card {
