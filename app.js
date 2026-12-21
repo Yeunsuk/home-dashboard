@@ -199,7 +199,13 @@ function render() {
     const panel = currentPanel(kind);
     document.querySelector(`.panel-picker[data-kind="${kind}"] .panel-btn`).textContent = `${panel.name} ▾`;
 
-    const cards = panel.items.map((item, index) => (kind === "services" ? serviceCard(item, index) : noticeCard(item, index)));
+    const cards = panel.items.map((item, index) => {
+      const card = kind === "services" ? serviceCard(item, index) : noticeCard(item, index);
+      // 드래그로 순서를 바꿀 때 원래 위치를 알 수 있게 적어 둔다
+      card.dataset.index = index;
+      card.querySelectorAll("a, img").forEach((node) => (node.draggable = false));
+      return card;
+    });
     const add = el("button", { type: "button", className: "card add-card", textContent: `+ ${label} 추가` });
     add.addEventListener("click", () => openItemDialog(kind));
     const hint = el("p", { className: "empty-hint view-only", textContent: "빈 패널. 편집을 눌러 추가한다." });
@@ -226,6 +232,93 @@ function setEditing(on) {
 }
 
 editBtn.addEventListener("click", () => setEditing(!document.body.classList.contains("editing")));
+
+// ---- 드래그로 순서 바꾸기: 편집 중에만. 마우스와 터치 모두 포인터 이벤트로 처리한다 ----
+
+const DRAG_START_DISTANCE = 6; // 이만큼 움직여야 드래그로 본다. 그 전에 떼면 보통 클릭
+let drag = null; // { kind, grid, card, startX, startY, offsetX, offsetY, ghost, moved }
+
+function cardAt(grid, x, y) {
+  const card = document.elementFromPoint(x, y)?.closest(".card[data-index]");
+  return card && card.parentElement === grid ? card : null;
+}
+
+function startDrag(e) {
+  const rect = drag.card.getBoundingClientRect();
+  const ghost = drag.card.cloneNode(true);
+  ghost.classList.add("drag-ghost");
+  Object.assign(ghost.style, { width: `${rect.width}px`, height: `${rect.height}px` });
+  // 복사본은 그리드 밖에 있으므로 크기 변수를 직접 넘긴다
+  for (const name of ["--card-w", "--card-h"]) ghost.style.setProperty(name, drag.grid.style.getPropertyValue(name));
+  document.body.append(ghost);
+  drag.ghost = ghost;
+  drag.offsetX = drag.startX - rect.left;
+  drag.offsetY = drag.startY - rect.top;
+  drag.moved = true;
+  drag.card.classList.add("drag-placeholder");
+  document.body.classList.add("dragging");
+  moveGhost(e);
+}
+
+function moveGhost(e) {
+  drag.ghost.style.transform = `translate(${e.clientX - drag.offsetX}px, ${e.clientY - drag.offsetY}px)`;
+}
+
+document.addEventListener("pointerdown", (e) => {
+  if (!document.body.classList.contains("editing") || e.button !== 0 || drag) return;
+  const card = e.target.closest(".card[data-index]");
+  // 버튼은 그대로 누를 수 있게 둔다
+  if (!card || e.target.closest("button")) return;
+  drag = { kind: card.parentElement.id, grid: card.parentElement, card, startX: e.clientX, startY: e.clientY, moved: false };
+});
+
+document.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  if (!drag.moved) {
+    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_START_DISTANCE) return;
+    startDrag(e);
+  }
+  e.preventDefault();
+  moveGhost(e);
+  const target = cardAt(drag.grid, e.clientX, e.clientY);
+  if (!target || target === drag.card) return;
+  // 앞에서 끌어오면 뒤에, 뒤에서 끌어오면 앞에 넣는다
+  const cards = [...drag.grid.querySelectorAll(".card[data-index]")];
+  const before = cards.indexOf(drag.card) > cards.indexOf(target);
+  target.insertAdjacentElement(before ? "beforebegin" : "afterend", drag.card);
+});
+
+function endDrag(cancel) {
+  if (!drag) return;
+  const { kind, grid, card, ghost, moved } = drag;
+  drag = null;
+  if (!moved) return;
+  ghost.remove();
+  card.classList.remove("drag-placeholder");
+  document.body.classList.remove("dragging");
+  // 드래그 직후 링크가 열리지 않게 바로 따라오는 클릭을 막는다. 클릭이 안 오면 곧 풀어 준다
+  const blockClick = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  document.addEventListener("click", blockClick, { capture: true, once: true });
+  setTimeout(() => document.removeEventListener("click", blockClick, { capture: true }), 0);
+  const order = [...grid.querySelectorAll(".card[data-index]")].map((node) => Number(node.dataset.index));
+  if (cancel || order.every((index, i) => index === i)) {
+    render();
+    return;
+  }
+  save(withItems(kind, (items) => order.map((index) => items[index]))).catch(() => {
+    alert("순서 저장 실패");
+    render();
+  });
+}
+
+document.addEventListener("pointerup", () => endDrag(false));
+document.addEventListener("pointercancel", () => endDrag(true));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && drag?.moved) endDrag(true);
+});
 
 // 서비스, 공지 추가와 수정
 const itemDialog = $("item-dialog");

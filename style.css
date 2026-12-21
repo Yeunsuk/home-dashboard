@@ -122,6 +122,37 @@ body:not(.editing) section.empty {
   position: relative;
 }
 
+/* 편집 중에는 카드를 끌어서 순서를 바꾼다. 터치에서도 스크롤 대신 드래그가 되게 한다 */
+body.editing .card[data-index] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+body.dragging,
+body.dragging * {
+  cursor: grabbing !important;
+}
+
+.card.drag-placeholder {
+  opacity: 0.35;
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
+
+.drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  margin: 0;
+  pointer-events: none;
+  opacity: 0.9;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --icon: clamp(20px, calc(var(--card-h) * 0.28), 64px);
+  --pad: clamp(8px, calc(min(var(--card-w), var(--card-h)) * 0.12), 24px);
+}
+
 /* 카드 오른쪽 위 버튼: ↻ 새로고침, ✎ 수정, × 삭제 */
 .card-actions {
   position: absolute;
