@@ -1,8 +1,9 @@
 // 서비스와 공지는 패널마다 따로 있다. 전체 구조는 서버의 /api/dashboard 하나로 주고받는다
 const KINDS = {
-  services: { label: "서비스", sizeKey: "serviceSize", placeholder: "192.168.0.10:8096" },
-  notices: { label: "공지", sizeKey: "noticeSize", placeholder: "https://example.com/notice.do" },
+  services: { label: "서비스", sizeKey: "service", placeholder: "192.168.0.10:8096" },
+  notices: { label: "공지", sizeKey: "notice", placeholder: "https://example.com/notice.do" },
 };
+const SIZE_FIELDS = ["serviceWidth", "serviceHeight", "noticeWidth", "noticeHeight"];
 
 const state = { dashboard: null, panelId: localStorage.getItem("panel") };
 // 불러온 공지는 다시 그릴 때 재사용하고, ↻를 누를 때만 새로 가져온다
@@ -142,14 +143,26 @@ function noticeCard(item, index, panelId) {
   return card;
 }
 
+// 글자 크기와 카드 크기. 옵션 창에서 미리 볼 때도 쓴다
+function applyLayout({ fontSize, ...sizes }) {
+  document.documentElement.style.fontSize = `${fontSize}px`;
+  for (const [kind, { sizeKey }] of Object.entries(KINDS)) {
+    $(kind).style.setProperty("--card-w", `${sizes[`${sizeKey}Width`]}px`);
+    $(kind).style.setProperty("--card-h", `${sizes[`${sizeKey}Height`]}px`);
+  }
+}
+
+function savedLayout() {
+  return { ...currentPanel(), fontSize: state.dashboard.fontSize };
+}
+
 function render() {
   const panel = currentPanel();
-  document.documentElement.style.fontSize = `${state.dashboard.fontSize}px`;
+  applyLayout(savedLayout());
   $("panel-name").textContent = panel.name;
 
-  for (const [kind, { label, sizeKey }] of Object.entries(KINDS)) {
+  for (const [kind, { label }] of Object.entries(KINDS)) {
     const grid = $(kind);
-    grid.dataset.size = panel[sizeKey];
     const cards = panel[kind].map((item, index) =>
       kind === "services" ? serviceCard(item, index) : noticeCard(item, index, panel.id)
     );
@@ -244,32 +257,38 @@ itemForm.addEventListener("submit", async (e) => {
 const optionsDialog = $("options-dialog");
 const optionsForm = $("options-form");
 
-function previewFontSize(size) {
-  $("font-size-value").textContent = `${size}px`;
-  document.documentElement.style.fontSize = `${size}px`;
+function optionValues() {
+  const { elements } = optionsForm;
+  return Object.fromEntries(["fontSize", ...SIZE_FIELDS].map((name) => [name, Number(elements[name].value)]));
+}
+
+// 범위 안의 값만 미리 보여 준다
+function previewOptions() {
+  const values = optionValues();
+  $("font-size-value").textContent = `${values.fontSize}px`;
+  const saved = savedLayout();
+  for (const name of SIZE_FIELDS) {
+    if (!optionsForm.elements[name].checkValidity()) values[name] = saved[name];
+  }
+  applyLayout(values);
 }
 
 $("options-btn").addEventListener("click", () => {
-  const panel = currentPanel();
   const { elements } = optionsForm;
-  elements.fontSize.value = state.dashboard.fontSize;
-  elements.serviceSize.value = panel.serviceSize;
-  elements.noticeSize.value = panel.noticeSize;
-  previewFontSize(state.dashboard.fontSize);
+  const saved = savedLayout();
+  for (const name of ["fontSize", ...SIZE_FIELDS]) elements[name].value = saved[name];
+  previewOptions();
   optionsDialog.showModal();
 });
 
-optionsForm.elements.fontSize.addEventListener("input", (e) => previewFontSize(e.target.value));
-// 저장하지 않고 닫으면 원래 글자 크기로 돌린다
-optionsDialog.addEventListener("close", () => {
-  document.documentElement.style.fontSize = `${state.dashboard.fontSize}px`;
-});
+optionsForm.addEventListener("input", previewOptions);
+// 저장하지 않고 닫으면 원래대로 돌린다
+optionsDialog.addEventListener("close", () => applyLayout(savedLayout()));
 
 optionsForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const { elements } = optionsForm;
-  const next = withPanel({ serviceSize: elements.serviceSize.value, noticeSize: elements.noticeSize.value });
-  save({ ...next, fontSize: Number(elements.fontSize.value) })
+  const { fontSize, ...sizes } = optionValues();
+  save({ ...withPanel(sizes), fontSize })
     .then(() => optionsDialog.close())
     .catch(() => alert("옵션 저장 실패"));
 });
@@ -279,8 +298,8 @@ $("add-panel-btn").addEventListener("click", () => {
   const panel = {
     id: `p-${Date.now().toString(36)}`,
     name: `패널 ${panels.length + 1}`,
-    serviceSize: "m",
-    noticeSize: "m",
+    // 새 패널은 지금 패널의 카드 크기를 이어받는다
+    ...Object.fromEntries(SIZE_FIELDS.map((name) => [name, currentPanel()[name]])),
     services: [],
     notices: [],
   };

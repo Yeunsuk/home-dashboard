@@ -30,7 +30,13 @@ DASHBOARD_FILE = "dashboard.json"
 # 예전 버전이 쓰던 파일. dashboard.json이 없을 때 읽어서 옮긴다
 OLD_FILES = ("services.json", "notices.json", "settings.json")
 
-SIZES = ("s", "m", "l")
+# 카드 가로, 세로(px). 예전 작게/보통/크게(s/m/l)는 이 값으로 바꾼다
+CARD_WIDTHS = range(80, 801)
+CARD_HEIGHTS = range(60, 801)
+OLD_SIZES = {
+    "service": {"s": (150, 100), "m": (220, 130), "l": (300, 170)},
+    "notice": {"s": (200, 180), "m": (260, 200), "l": (340, 240)},
+}
 FONT_SIZES = range(12, 23)
 NOTICE_LIMITS = range(1, 21)
 NOTICE_SKIPS = range(0, 21)
@@ -121,6 +127,15 @@ def clean_items(data, clean):
     return [clean(item) for item in data]
 
 
+def clean_card_size(panel, kind):
+    old = panel.get(f"{kind}Size", "m")
+    width, height = OLD_SIZES[kind].get(old if isinstance(old, str) else "m", OLD_SIZES[kind]["m"])
+    return {
+        f"{kind}Width": clean_choice(panel.get(f"{kind}Width"), CARD_WIDTHS, width),
+        f"{kind}Height": clean_choice(panel.get(f"{kind}Height"), CARD_HEIGHTS, height),
+    }
+
+
 def clean_dashboard(data):
     # 글자 크기는 모든 패널에, 나머지는 패널마다 따로 둔다
     if not isinstance(data, dict):
@@ -140,8 +155,8 @@ def clean_dashboard(data):
             {
                 "id": panel_id,
                 "name": clean_name(panel.get("name"), 40),
-                "serviceSize": clean_choice(panel.get("serviceSize"), SIZES, "m"),
-                "noticeSize": clean_choice(panel.get("noticeSize"), SIZES, "m"),
+                **clean_card_size(panel, "service"),
+                **clean_card_size(panel, "notice"),
                 "services": clean_items(panel.get("services", []), clean_service),
                 "notices": clean_items(panel.get("notices", []), clean_notice),
             }
@@ -185,7 +200,13 @@ def old_dashboard():
 
 def load_dashboard():
     data = load_json(DASHBOARD_FILE, None)
-    return old_dashboard() if data is None else data
+    if data is None:
+        return old_dashboard()
+    try:
+        # 예전 형식(카드 크기 s/m/l)도 지금 형식으로 맞춘다
+        return clean_dashboard(data)
+    except ValueError:
+        return data
 
 
 def save_dashboard(dashboard):

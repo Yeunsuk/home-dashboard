@@ -51,21 +51,17 @@
       <label>글자 크기 <output id="font-size-value"></output>
         <input type="range" name="fontSize" min="12" max="22" step="1" />
       </label>
-      <p class="hint">아래 크기는 지금 패널에만 적용된다.</p>
-      <label>서비스 카드 크기
-        <select name="serviceSize">
-          <option value="s">작게</option>
-          <option value="m">보통</option>
-          <option value="l">크게</option>
-        </select>
-      </label>
-      <label>공지 카드 크기
-        <select name="noticeSize">
-          <option value="s">작게</option>
-          <option value="m">보통</option>
-          <option value="l">크게</option>
-        </select>
-      </label>
+      <p class="hint">글자 크기는 모든 패널에, 카드 크기는 지금 패널에만 적용된다.</p>
+      <fieldset class="size-row">
+        <legend>서비스 카드 (px)</legend>
+        <label>가로<input type="number" name="serviceWidth" min="80" max="800" required /></label>
+        <label>세로<input type="number" name="serviceHeight" min="60" max="800" required /></label>
+      </fieldset>
+      <fieldset class="size-row">
+        <legend>공지 카드 (px)</legend>
+        <label>가로<input type="number" name="noticeWidth" min="80" max="800" required /></label>
+        <label>세로<input type="number" name="noticeHeight" min="60" max="800" required /></label>
+      </fieldset>
       <button type="button" class="wide-btn" id="add-panel-btn">+ 새 패널 추가</button>
       <div class="dialog-buttons">
         <button type="button" data-close>취소</button>

@@ -164,6 +164,24 @@ dialog input[type="range"] {
   padding: 0;
 }
 
+.size-row {
+  display: flex;
+  gap: 8px;
+  border: 1px solid #2a2e37;
+  border-radius: 6px;
+  margin: 0 0 12px;
+  padding: 6px 10px 0;
+}
+
+.size-row legend {
+  font-size: 0.8125rem;
+  padding: 0 4px;
+}
+
+.size-row label {
+  flex: 1;
+}
+
 dialog output {
   color: var(--muted);
 }
@@ -241,10 +259,13 @@ h2 {
 
 .grid {
   display: grid;
-  --card-min: 220px;
-  --icon: 36px;
-  --pad: 20px;
-  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
+  /* 가로, 세로는 옵션에서 px로 정한다. 아이콘과 여백은 카드 크기를 따라간다 */
+  --card-w: 220px;
+  --card-h: 130px;
+  --icon: clamp(20px, calc(var(--card-h) * 0.28), 64px);
+  --pad: clamp(8px, calc(min(var(--card-w), var(--card-h)) * 0.12), 24px);
+  grid-template-columns: repeat(auto-fill, min(var(--card-w), 100%));
+  grid-auto-rows: var(--card-h);
   gap: 16px;
   max-width: 1100px;
   margin: 0 auto;
@@ -257,7 +278,10 @@ h2 {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 10px;
+  min-width: 0;
+  overflow: hidden;
   transition: background 0.15s ease;
 }
 
@@ -274,30 +298,10 @@ h2 {
   gap: 10px;
 }
 
-.grid[data-size="s"] {
-  --card-min: 150px;
-  --icon: 28px;
-  --pad: 12px;
-}
 
-.grid[data-size="l"] {
-  --card-min: 300px;
-  --icon: 48px;
-  --pad: 26px;
-}
 
-/* 공지 카드는 제목과 목록이 들어가야 해서 더 넓게 잡는다 */
-#notices {
-  --card-min: 260px;
-}
 
-#notices[data-size="s"] {
-  --card-min: 200px;
-}
 
-#notices[data-size="l"] {
-  --card-min: 340px;
-}
 
 .card-link img {
   width: var(--icon);
@@ -313,6 +317,7 @@ h2 {
 /* 공지 카드: 아이콘 없이 제목과 목록만 */
 .notice-card {
   align-items: stretch;
+  justify-content: flex-start;
   gap: 8px;
 }
 
@@ -343,6 +348,9 @@ h2 {
 }
 
 .notice {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   border-top: 1px solid #2a2e37;
   padding-top: 8px;
   font-size: 0.6875rem;

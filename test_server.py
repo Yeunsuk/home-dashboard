@@ -76,14 +76,16 @@ class ServerTest(unittest.TestCase):
         dashboard = self.dashboard()
         self.assertEqual(dashboard["fontSize"], 14)
         main, school = dashboard["panels"]
-        self.assertEqual(([s["name"] for s in main["services"]], main["notices"], main["serviceSize"]), (["DNS"], [], "s"))
+        self.assertEqual(([s["name"] for s in main["services"]], main["notices"]), (["DNS"], []))
+        # 예전 '작게'는 px로 바뀐다
+        self.assertEqual((main["serviceWidth"], main["serviceHeight"], main["noticeWidth"]), (150, 100, 260))
         self.assertEqual((school["name"], school["services"], [n["name"] for n in school["notices"]]), ("학교", [], ["공지"]))
 
     def test_dashboard_is_saved(self):
         dashboard = {
             "fontSize": 18,
             "panels": [
-                panel(serviceSize="l", services=[{"name": "영화", "url": "http://192.168.0.10:8096"}]),
+                panel(serviceWidth=180, serviceHeight=90, services=[{"name": "영화", "url": "http://192.168.0.10:8096"}]),
                 panel(id="p-2", name="학교", notices=[{"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2}]),
             ],
         }
@@ -92,6 +94,10 @@ class ServerTest(unittest.TestCase):
         saved = self.dashboard()
         self.assertEqual(saved, json.loads(body))
         self.assertEqual(saved["panels"][0]["services"][0]["icon"], "")
+        self.assertEqual(
+            [saved["panels"][0][k] for k in ("serviceWidth", "serviceHeight", "noticeWidth", "noticeHeight")],
+            [180, 90, 260, 200],
+        )
         self.assertEqual(saved["panels"][1]["notices"][0], {"name": "공지", "url": "https://example.com/n", "limit": 3, "skip": 2})
 
     def test_bad_dashboard_is_rejected(self):
@@ -102,7 +108,9 @@ class ServerTest(unittest.TestCase):
             {"panels": []},
             {"panels": [panel(id="Bad id")]},
             {"panels": [panel(), panel()]},
-            {"panels": [panel(serviceSize="xl")]},
+            {"panels": [panel(serviceWidth=50)]},
+            {"panels": [panel(noticeHeight=900)]},
+            {"panels": [panel(serviceHeight="120")]},
             {"panels": [panel(services=[{"name": "x", "url": "javascript:alert(1)"}])]},
             {"panels": [panel(services=[{"name": "x", "url": "http://a", "icon": "https://evil/i.png"}])]},
             {"panels": [panel(notices=[{**notice, "limit": 0}])]},
@@ -111,6 +119,15 @@ class ServerTest(unittest.TestCase):
         ):
             self.assertEqual(self.put(bad)[0], 400, bad)
         self.assertEqual(self.put({"panels": [panel()]}, "text/plain")[0], 415)
+
+    def test_old_size_names_become_pixels(self):
+        with open(os.path.join(self.data_dir, "dashboard.json"), "w", encoding="utf-8") as f:
+            json.dump({"fontSize": 16, "panels": [panel(serviceSize="l", noticeSize="s")]}, f)
+        main = self.dashboard()["panels"][0]
+        self.assertNotIn("serviceSize", main)
+        self.assertEqual(
+            [main[k] for k in ("serviceWidth", "serviceHeight", "noticeWidth", "noticeHeight")], [300, 170, 200, 180]
+        )
 
     def test_unregistered_notice_is_not_fetched(self):
         self.put({"panels": [panel(notices=[{"name": "공지", "url": "https://example.com/n"}])]})
