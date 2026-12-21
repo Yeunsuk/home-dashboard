@@ -10,9 +10,12 @@
   <header class="topbar">
     <h1>홈 대시보드</h1>
     <div class="toolbar">
-      <button type="button" class="tool-btn" id="panel-btn" title="패널 전환, 이름 변경, 삭제">▤ <span id="panel-name">기본</span></button>
+      <div class="panel-picker">
+        <button type="button" class="tool-btn" id="panel-btn" title="패널 선택" aria-haspopup="menu" aria-expanded="false">▤ <span id="panel-name">기본</span> ▾</button>
+        <div class="panel-menu" id="panel-menu" role="menu" hidden></div>
+      </div>
       <button type="button" class="tool-btn" id="edit-btn" aria-pressed="false" title="서비스와 공지 추가, 삭제">✎ 편집</button>
-      <button type="button" class="tool-btn" id="options-btn" title="패널 추가, 크기 조절">⚙ 옵션</button>
+      <button type="button" class="tool-btn" id="options-btn" title="패널 이름, 추가, 삭제, 크기 조절">⚙ 옵션</button>
     </div>
   </header>
 
@@ -48,6 +51,7 @@
   <dialog id="options-dialog">
     <form id="options-form">
       <h3>옵션</h3>
+      <label>패널 이름<input name="panelName" required maxlength="40" /></label>
       <label>글자 크기 <output id="font-size-value"></output>
         <input type="range" name="fontSize" min="12" max="22" step="1" />
       </label>
@@ -62,23 +66,12 @@
         <label>가로<input type="number" name="noticeWidth" min="80" max="800" required /></label>
         <label>세로<input type="number" name="noticeHeight" min="60" max="800" required /></label>
       </fieldset>
-      <button type="button" class="wide-btn" id="add-panel-btn">+ 새 패널 추가</button>
+      <div class="panel-actions">
+        <button type="button" class="wide-btn" id="add-panel-btn">+ 새 패널 추가</button>
+        <button type="button" class="wide-btn danger-btn" id="delete-panel-btn">이 패널 삭제</button>
+      </div>
       <div class="dialog-buttons">
         <button type="button" data-close>취소</button>
-        <button type="submit">저장</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="panel-dialog">
-    <form id="panel-form">
-      <h3>패널</h3>
-      <label>보고 있는 패널<select id="panel-select"></select></label>
-      <label>이름<input name="name" required maxlength="40" /></label>
-      <p class="hint">서비스와 공지는 패널마다 따로 있다. 편집을 켜고 추가한다.</p>
-      <div class="dialog-buttons">
-        <button type="button" class="danger" id="delete-panel-btn">패널 삭제</button>
-        <button type="button" data-close>닫기</button>
         <button type="submit">저장</button>
       </div>
     </form>

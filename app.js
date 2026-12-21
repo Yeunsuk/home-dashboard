@@ -277,6 +277,8 @@ $("options-btn").addEventListener("click", () => {
   const { elements } = optionsForm;
   const saved = savedLayout();
   for (const name of ["fontSize", ...SIZE_FIELDS]) elements[name].value = saved[name];
+  elements.panelName.value = currentPanel().name;
+  $("delete-panel-btn").disabled = state.dashboard.panels.length === 1;
   previewOptions();
   optionsDialog.showModal();
 });
@@ -288,7 +290,8 @@ optionsDialog.addEventListener("close", () => applyLayout(savedLayout()));
 optionsForm.addEventListener("submit", (e) => {
   e.preventDefault();
   const { fontSize, ...sizes } = optionValues();
-  save({ ...withPanel(sizes), fontSize })
+  const name = optionsForm.elements.panelName.value.trim();
+  save({ ...withPanel({ ...sizes, name }), fontSize })
     .then(() => optionsDialog.close())
     .catch(() => alert("옵션 저장 실패"));
 });
@@ -313,45 +316,56 @@ $("add-panel-btn").addEventListener("click", () => {
     .catch(() => alert("패널 추가 실패. 패널은 20개까지 만들 수 있음."));
 });
 
-// ---- 패널 전환, 이름, 삭제 ----
-
-const panelDialog = $("panel-dialog");
-const panelForm = $("panel-form");
-
-function openPanelDialog() {
-  const panel = currentPanel();
-  $("panel-select").replaceChildren(
-    ...state.dashboard.panels.map((p) => new Option(p.name, p.id, false, p.id === panel.id))
-  );
-  panelForm.elements.name.value = panel.name;
-  $("delete-panel-btn").disabled = state.dashboard.panels.length === 1;
-  if (!panelDialog.open) panelDialog.showModal();
-}
-
-$("panel-btn").addEventListener("click", openPanelDialog);
-
-$("panel-select").addEventListener("change", (e) => {
-  setPanel(e.target.value);
-  openPanelDialog();
-});
-
-panelForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  save(withPanel({ name: panelForm.elements.name.value.trim() }))
-    .then(() => panelDialog.close())
-    .catch(() => alert("패널 저장 실패"));
-});
-
 $("delete-panel-btn").addEventListener("click", () => {
   const panel = currentPanel();
   if (!confirm(`"${panel.name}" 패널을 삭제할까? 패널 안의 서비스와 공지도 함께 지워짐.`)) return;
   const panels = state.dashboard.panels.filter((p) => p.id !== panel.id);
   save({ ...state.dashboard, panels })
     .then(() => {
+      optionsDialog.close();
       setPanel(panels[0].id);
-      panelDialog.close();
     })
     .catch(() => alert("패널 삭제 실패"));
+});
+
+// ---- 패널 선택: 목록에서 고르면 바로 바뀐다 ----
+
+const panelBtn = $("panel-btn");
+const panelMenu = $("panel-menu");
+
+function closePanelMenu() {
+  panelMenu.hidden = true;
+  panelBtn.setAttribute("aria-expanded", "false");
+}
+
+panelBtn.addEventListener("click", () => {
+  if (!panelMenu.hidden) return closePanelMenu();
+  const current = currentPanel().id;
+  panelMenu.replaceChildren(
+    ...state.dashboard.panels.map((panel) => {
+      const item = el("button", { type: "button", role: "menuitemradio", textContent: panel.name });
+      item.setAttribute("aria-checked", panel.id === current);
+      item.addEventListener("click", () => {
+        closePanelMenu();
+        if (panel.id !== current) setPanel(panel.id);
+      });
+      return item;
+    })
+  );
+  panelMenu.hidden = false;
+  panelBtn.setAttribute("aria-expanded", "true");
+  panelMenu.querySelector('[aria-checked="true"]')?.focus();
+});
+
+// 바깥을 누르거나 Esc를 누르면 닫는다
+document.addEventListener("click", (e) => {
+  if (!panelMenu.hidden && !e.target.closest(".panel-picker")) closePanelMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !panelMenu.hidden) {
+    closePanelMenu();
+    panelBtn.focus();
+  }
 });
 
 // ---- 시작 ----
