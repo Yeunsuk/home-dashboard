@@ -6,10 +6,14 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", 5173))
@@ -54,6 +58,14 @@ ICON_TYPES = {
 }
 ICON_PATH = re.compile(r"/icons/([0-9a-f]{16}\.(?:%s))" % "|".join(ICON_TYPES))
 MAX_ICON_BYTES = 1024 * 1024
+
+# 기기 사이에 텍스트와 파일을 잠깐 옮기는 메모. 목록은 memos.json, 파일은 memos/<id>에 둔다
+MEMO_FILE = "memos.json"
+MEMO_SLOTS = 4
+MAX_MEMO_TEXT = 50000
+MAX_MEMO_BYTES = 200 * 1024 * 1024
+MEMO_PATH = re.compile(r"/api/memos/([0-9a-f]{32})")
+memo_lock = threading.Lock()
 
 
 def data_path(*names):
@@ -267,6 +279,65 @@ def remove_unused_icons(dashboard):
     for name in names:
         if name not in used:
             os.remove(data_path("icons", name))
+
+
+# ---- 메모 ----
+
+
+class MemoFull(Exception):
+    pass
+
+
+def memo_list():
+    return {"items": load_json(MEMO_FILE, []), "slots": MEMO_SLOTS, "maxBytes": MAX_MEMO_BYTES}
+
+
+def save_memos(items):
+    write_file(data_path(MEMO_FILE), json.dumps(items, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def add_memo(memo):
+    with memo_lock:
+        items = load_json(MEMO_FILE, [])
+        if len(items) >= MEMO_SLOTS:
+            raise MemoFull
+        save_memos([*items, {**memo, "created": int(time.time())}])
+
+
+def delete_memo(memo_id):
+    with memo_lock:
+        items = load_json(MEMO_FILE, [])
+        save_memos([item for item in items if item["id"] != memo_id])
+    remove_memo_file(memo_id)
+
+
+def remove_memo_file(name):
+    try:
+        os.remove(data_path("memos", name))
+    except OSError:
+        pass  # 텍스트 메모이거나 내려받는 중. 남은 파일은 서버를 켤 때 지운다
+
+
+def remove_unused_memo_files():
+    # 올리다 끊긴 파일과 지우지 못한 파일을 정리한다
+    used = {item["id"] for item in load_json(MEMO_FILE, [])}
+    if os.path.isdir(data_path("memos")):
+        for name in os.listdir(data_path("memos")):
+            if name not in used:
+                remove_memo_file(name)
+
+
+def clean_memo_text(data):
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_MEMO_TEXT:
+        raise ValueError("invalid text")
+    return text
+
+
+def clean_file_name(value):
+    # 경로와 제어 문자를 뺀 이름만 쓴다. 저장할 때는 id를 쓰고, 이 이름은 보여 주고 내려받을 때만 쓴다
+    name = re.split(r"[\\/]", urllib.parse.unquote(value))[-1]
+    return re.sub(r"[\x00-\x1f\x7f]", "", name).strip()[-200:] or "파일"
 
 
 # ---- 외부 연결 ----
@@ -515,19 +586,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_file(self, path, content_type, headers=()):
         try:
-            with open(path, "rb") as f:
-                body = f.read()
+            f = open(path, "rb")
         except FileNotFoundError:
             self.send_response(404)
             self.end_headers()
             return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        for name, value in headers:
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(body)
+        # 큰 파일도 있으므로 메모리에 한 번에 올리지 않고 나눠 보낸다
+        with f:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            for name, value in headers:
+                self.send_header(name, value)
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile)
 
     def read_json(self):
         # JSON 타입만 받아서 다른 웹사이트가 몰래 요청하는 것(CSRF) 차단
@@ -558,8 +630,98 @@ class Handler(BaseHTTPRequestHandler):
         save_dashboard(dashboard)
         self.send_json(200, dashboard)
 
+    def do_DELETE(self):
+        memo = MEMO_PATH.fullmatch(urllib.parse.urlparse(self.path).path)
+        if not memo:
+            self.send_json(404, {"error": "not found"})
+            return
+        delete_memo(memo.group(1))
+        self.send_json(200, memo_list())
+
+    def finish_memo(self, memo):
+        try:
+            add_memo(memo)
+        except MemoFull:
+            self.send_json(409, {"error": "빈 칸이 없음"})
+            return False
+        except ValueError as e:
+            self.send_json(400, {"error": str(e)})
+            return False
+        self.send_json(200, memo_list())
+        return True
+
+    def post_memo_text(self):
+        data = self.read_json()
+        if data is None:
+            return
+        try:
+            text = clean_memo_text(data)
+        except ValueError as e:
+            self.send_json(400, {"error": str(e)})
+            return
+        self.finish_memo({"id": uuid.uuid4().hex, "type": "text", "text": text})
+
+    def post_memo_file(self):
+        # 다른 웹사이트는 허락 없이 이 헤더를 붙일 수 없으므로 몰래 올리는 것(CSRF)도 막힌다
+        name = self.headers.get("X-File-Name")
+        length = self.headers.get("Content-Length", "")
+        if not name or not re.fullmatch(r"[0-9]{1,15}", length):
+            self.send_json(400, {"error": "file required"})
+            return
+        size = int(length)
+        if size > MAX_MEMO_BYTES:
+            self.send_json(413, {"error": "파일이 너무 큼"})
+            return
+        memo_id = uuid.uuid4().hex
+        path = data_path("memos", memo_id)
+        saved = False
+        try:
+            self.connection.settimeout(60)
+            os.makedirs(data_path("memos"), exist_ok=True)
+            with open(path, "wb") as f:
+                left = size
+                while left:
+                    chunk = self.rfile.read(min(left, 64 * 1024))
+                    if not chunk:
+                        raise OSError("upload interrupted")
+                    f.write(chunk)
+                    left -= len(chunk)
+            with open(path, "rb") as f:
+                kind = image_type(f.read(2048))
+            memo = {"id": memo_id, "type": "file", "name": clean_file_name(name), "size": size, "image": kind or ""}
+            saved = self.finish_memo(memo)
+        except OSError:
+            self.send_json(500, {"error": "파일 저장 실패"})
+        finally:
+            if not saved:
+                remove_memo_file(memo_id)
+
+    def get_memo_file(self, memo_id):
+        memo = next((m for m in load_json(MEMO_FILE, []) if m["id"] == memo_id and m["type"] == "file"), None)
+        if not memo:
+            self.send_json(404, {"error": "not found"})
+            return
+        # 올린 HTML 등이 대시보드 주소에서 열려 실행되지 않게 항상 내려받게 한다
+        self.send_file(
+            data_path("memos", memo_id),
+            ICON_TYPES.get(memo["image"], "application/octet-stream"),
+            (
+                ("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(memo["name"], safe="")),
+                ("Cache-Control", "private, max-age=86400"),
+                ("X-Content-Type-Options", "nosniff"),
+                ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+            ),
+        )
+
     def do_POST(self):
-        if urllib.parse.urlparse(self.path).path != "/api/icon":
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/memos":
+            self.post_memo_text()
+            return
+        if path == "/api/memos/file":
+            self.post_memo_file()
+            return
+        if path != "/api/icon":
             self.send_json(404, {"error": "not found"})
             return
         data = self.read_json()
@@ -578,6 +740,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/dashboard":
             self.send_json(200, load_dashboard())
+            return
+
+        if parsed.path == "/api/memos":
+            self.send_json(200, memo_list())
+            return
+
+        memo = MEMO_PATH.fullmatch(parsed.path)
+        if memo:
+            self.get_memo_file(memo.group(1))
             return
 
         if parsed.path == "/api/notice":
@@ -625,6 +796,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    remove_unused_memo_files()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print(f"http://localhost:{PORT}")
     server.serve_forever()

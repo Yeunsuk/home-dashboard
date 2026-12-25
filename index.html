@@ -37,6 +37,26 @@
     <div class="grid" id="notices"></div>
   </section>
 
+  <!-- 휴대폰과 컴퓨터 사이에 텍스트와 파일을 옮기는 칸 -->
+  <section id="memos-section">
+    <div class="section-head">
+      <h2>메모</h2>
+    </div>
+    <div class="memos" id="memos"></div>
+    <input type="file" id="memo-files" multiple hidden />
+  </section>
+
+  <dialog id="memo-dialog">
+    <form id="memo-form">
+      <h3>텍스트 메모</h3>
+      <textarea name="text" rows="6" required maxlength="50000" aria-label="메모 내용" placeholder="링크나 텍스트"></textarea>
+      <div class="dialog-buttons">
+        <button type="button" data-close>취소</button>
+        <button type="submit">저장</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="item-dialog">
     <form id="item-form">
       <h3 id="item-title"></h3>

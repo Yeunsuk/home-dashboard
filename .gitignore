@@ -11,6 +11,8 @@ notices.json
 settings.json
 dashboard.json
 /icons/
+memos.json
+/memos/
 *.json.tmp
 
 # 배포 키

@@ -526,7 +526,166 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closePanelMenus();
 });
 
+// ---- 메모: 휴대폰과 컴퓨터 사이에 텍스트와 파일 옮기기 ----
+
+const MEMO_POLL_MS = 5000;
+const memoDialog = $("memo-dialog");
+const memoForm = $("memo-form");
+const memoFiles = $("memo-files");
+let memos = null; // 서버가 준 { items, slots, maxBytes }
+let memoUploading = false;
+
+function showMemos(next) {
+  // 바뀐 것이 없으면 다시 그리지 않는다. 글자를 선택하거나 스크롤하던 것이 풀리기 때문이다
+  if (JSON.stringify(next) === JSON.stringify(memos)) return;
+  memos = next;
+  renderMemos();
+}
+
+function loadMemos() {
+  return api("GET", "/api/memos").then(showMemos);
+}
+
+function fileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function memoTime(seconds) {
+  return new Date(seconds * 1000).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+async function copyText(text) {
+  // navigator.clipboard는 https나 localhost에서만 있다. http 내부망 주소에서는 예전 방식으로 복사한다
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const area = el("textarea", { value: text, readOnly: true });
+  area.style.cssText = "position:fixed;top:0;opacity:0";
+  document.body.append(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  const copied = document.execCommand("copy");
+  area.remove();
+  if (!copied) throw new Error("copy failed");
+}
+
+function memoButton(text, onClick) {
+  const btn = el("button", { type: "button", className: "tool-btn", textContent: text });
+  btn.addEventListener("click", () => onClick(btn));
+  return btn;
+}
+
+function memoTextBody(text) {
+  // 짝수 번째는 보통 글자, 홀수 번째는 주소
+  const parts = text.split(/(https?:\/\/[^\s<>"']+)/i);
+  return el("div", { className: "memo-text" }, parts.map((part, i) =>
+    i % 2 ? el("a", { href: part, target: "_blank", rel: "noopener", textContent: part }) : part
+  ));
+}
+
+function memoCard(memo) {
+  const remove = memoButton("삭제", () => {
+    if (!confirm(memo.type === "file" ? `"${memo.name}" 삭제할까?` : "이 메모를 삭제할까?")) return;
+    api("DELETE", `/api/memos/${memo.id}`).then(showMemos).catch(() => alert("삭제 실패"));
+  });
+  if (memo.type === "text") {
+    const copy = memoButton("복사", (btn) =>
+      copyText(memo.text)
+        .then(() => {
+          btn.textContent = "복사됨";
+          setTimeout(() => (btn.textContent = "복사"), 1500);
+        })
+        .catch(() => alert("복사 실패. 글자를 길게 눌러 직접 복사해 줘."))
+    );
+    return el("div", { className: "card memo-card" }, [
+      memoTextBody(memo.text),
+      el("div", { className: "memo-info", textContent: memoTime(memo.created) }),
+      el("div", { className: "memo-buttons" }, [copy, remove]),
+    ]);
+  }
+  const url = `/api/memos/${memo.id}`;
+  const download = el("a", { className: "tool-btn", href: url, download: memo.name, textContent: "다운로드" });
+  return el("div", { className: "card memo-card" }, [
+    ...(memo.image ? [el("img", { className: "memo-preview", src: url, alt: "" })] : []),
+    el("div", { className: "memo-name", textContent: memo.name, title: memo.name }),
+    el("div", { className: "memo-info", textContent: `${fileSize(memo.size)} · ${memoTime(memo.created)}` }),
+    el("div", { className: "memo-buttons" }, [download, remove]),
+  ]);
+}
+
+function emptyMemo() {
+  const text = memoButton("텍스트", () => {
+    memoForm.reset();
+    memoDialog.showModal();
+  });
+  const file = memoButton("파일", () => memoFiles.click());
+  return el("div", { className: "card memo-card memo-empty" }, [el("div", { className: "memo-buttons" }, [text, file])]);
+}
+
+function renderMemos() {
+  const cards = memos.items.map(memoCard);
+  if (memoUploading && cards.length < memos.slots) {
+    cards.push(el("div", { className: "card memo-card memo-empty", textContent: "올리는 중..." }));
+  }
+  while (cards.length < memos.slots) cards.push(emptyMemo());
+  $("memos").replaceChildren(...cards);
+}
+
+memoForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const submit = memoForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    showMemos(await api("POST", "/api/memos", { text: memoForm.elements.text.value }));
+    memoDialog.close();
+  } catch (err) {
+    alert(`메모 저장 실패: ${err.message}`);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+async function uploadMemo(file) {
+  const res = await fetch("/api/memos/file", {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) },
+    body: file,
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error);
+  return body;
+}
+
+memoFiles.addEventListener("change", async () => {
+  const files = [...memoFiles.files];
+  memoFiles.value = ""; // 같은 파일을 다시 골라도 change가 오게 한다
+  if (!files.length || memoUploading) return;
+  const free = memos.slots - memos.items.length;
+  if (files.length > free) return alert(`빈 칸이 ${free}개뿐임. 파일을 줄이거나 메모를 지워 줘.`);
+  const big = files.find((file) => file.size > memos.maxBytes);
+  if (big) return alert(`"${big.name}"이 너무 큼. 파일 하나에 ${fileSize(memos.maxBytes)}까지.`);
+  memoUploading = true;
+  renderMemos();
+  try {
+    for (const file of files) showMemos(await uploadMemo(file));
+  } catch (err) {
+    alert(`파일 올리기 실패: ${err.message}`);
+  } finally {
+    memoUploading = false;
+    renderMemos();
+  }
+});
+
+// 다른 기기에서 올린 것이 보이게, 화면을 보고 있을 때만 주기적으로 확인한다
+function refreshMemos() {
+  if (!document.hidden) loadMemos().catch(() => {});
+}
+setInterval(refreshMemos, MEMO_POLL_MS);
+document.addEventListener("visibilitychange", refreshMemos);
+
 // ---- 시작 ----
+
+loadMemos().catch(() => ($("memos").textContent = "메모를 불러오지 못함"));
 
 api("GET", "/api/dashboard")
   .then((dashboard) => {

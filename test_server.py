@@ -6,6 +6,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler
 from unittest import mock
+from urllib.parse import quote
 
 import server
 
@@ -203,6 +204,61 @@ class ServerTest(unittest.TestCase):
             "POST", "/api/icon", json.dumps({"url": site, "icon": site + "page"}), {"Content-Type": "application/json"}
         )
         self.assertEqual((status, json.loads(body)), (200, {"icon": ""}))
+
+    def memos(self):
+        return json.loads(self.request("GET", "/api/memos")[1])["items"]
+
+    def add_text(self, text):
+        return self.request("POST", "/api/memos", json.dumps({"text": text}), {"Content-Type": "application/json"})[0]
+
+    def add_file(self, name, body):
+        return self.request("POST", "/api/memos/file", body, {"X-File-Name": quote(name)})[0]
+
+    def test_memo_text(self):
+        self.assertEqual(self.memos(), [])
+        self.assertEqual(self.add_text("https://example.com\n둘째 줄 "), 200)
+        memo = self.memos()[0]
+        self.assertEqual((memo["type"], memo["text"]), ("text", "https://example.com\n둘째 줄 "))
+        for bad in ("", "  ", None, "x" * (server.MAX_MEMO_TEXT + 1), "\ud800"):
+            self.assertEqual(self.add_text(bad), 400)
+        self.assertEqual(self.request("POST", "/api/memos", '{"text":"x"}', {"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.request("DELETE", f"/api/memos/{memo['id']}")[0], 200)
+        self.assertEqual(self.memos(), [])
+
+    def test_memo_file(self):
+        self.assertEqual(self.add_file("../../사진 1.png", PNG), 200)
+        self.assertEqual(self.add_file("page.html", b"<script>1</script>"), 200)
+        image, page = self.memos()
+        self.assertEqual((image["name"], image["size"], image["image"]), ("사진 1.png", len(PNG), "png"))
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", f"/api/memos/{page['id']}")
+        resp = conn.getresponse()
+        self.assertEqual(resp.read(), b"<script>1</script>")
+        self.assertEqual(resp.headers["Content-Type"], "application/octet-stream")
+        self.assertEqual(resp.headers["Content-Disposition"], "attachment; filename*=UTF-8''page.html")
+
+        self.request("DELETE", f"/api/memos/{image['id']}")
+        self.assertEqual(self.request("GET", f"/api/memos/{image['id']}")[0], 404)
+        self.assertEqual(os.listdir(os.path.join(self.data_dir, "memos")), [page["id"]])
+
+    def test_memo_limits(self):
+        for i in range(server.MEMO_SLOTS):
+            self.assertEqual(self.add_text(str(i)), 200)
+        self.assertEqual(self.add_text("more"), 409)
+        self.assertEqual(self.add_file("a.txt", b"a"), 409)
+        self.assertEqual(os.listdir(os.path.join(self.data_dir, "memos")), [])
+        self.assertEqual(self.request("POST", "/api/memos/file", b"a")[0], 400)
+        big = {"X-File-Name": "a", "Content-Length": str(server.MAX_MEMO_BYTES + 1)}
+        self.assertEqual(self.request("POST", "/api/memos/file", None, big)[0], 413)
+
+    def test_unused_memo_files_are_removed(self):
+        self.add_file("a.txt", b"a")
+        folder = os.path.join(self.data_dir, "memos")
+        with open(os.path.join(folder, "0" * 32), "wb") as f:
+            f.write(b"partial")
+        server.remove_unused_memo_files()
+        self.assertEqual(os.listdir(folder), [self.memos()[0]["id"]])
 
     def icon_site(self):
         # <link rel="icon">을 가진 내부망 사이트
