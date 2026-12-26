@@ -103,20 +103,46 @@ function noticeKey(panelId, item) {
   return JSON.stringify([panelId, item.url, item.limit, item.skip]);
 }
 
-function showNotice(listEl, result) {
+function showNotice(listEl, result, panelId, url) {
   if (result.error) {
     listEl.textContent = result.error;
     return;
   }
   listEl.replaceChildren(
-    ...result.items.map((item) =>
-      el("a", {
+    ...result.items.map((item) => {
+      const check = el("input", { type: "checkbox", checked: item.read, title: "읽음 표시" });
+      const link = el("a", {
         href: item.link,
         target: "_blank",
         rel: "noopener",
+        draggable: false,
         textContent: `${item.date ? `[${item.date}] ` : ""}${item.title}`,
-      })
-    )
+      });
+      check.setAttribute("aria-label", `읽음: ${item.title}`);
+      const row = el("div", { className: "notice-row" }, [check, link]);
+      row.classList.toggle("read", item.read);
+      const mark = async (read) => {
+        // 불러온 공지는 다시 그릴 때 재사용하므로 item에도 적어 둔다
+        const show = (value) => {
+          item.read = check.checked = value;
+          row.classList.toggle("read", value);
+        };
+        show(read);
+        try {
+          await api("PUT", "/api/read", { panel: panelId, url, id: item.id, read });
+        } catch {
+          show(!read);
+        }
+      };
+      check.addEventListener("change", () => mark(check.checked));
+      // 열어 보면 읽은 것으로 한다. auxclick은 가운데 버튼으로 새 탭에 여는 것
+      const opened = (e) => {
+        if (e.button !== 2 && !item.read) mark(true);
+      };
+      link.addEventListener("click", opened);
+      link.addEventListener("auxclick", opened);
+      return row;
+    })
   );
 }
 
@@ -131,7 +157,7 @@ async function loadNotice(panelId, item, listEl, btn) {
     result = { error: e.message || "불러오기 실패" };
   }
   noticeCache.set(noticeKey(panelId, item), result);
-  if (listEl.isConnected) showNotice(listEl, result);
+  if (listEl.isConnected) showNotice(listEl, result, panelId, item.url);
   btn.classList.remove("spinning");
   btn.disabled = false;
 }
@@ -146,7 +172,7 @@ function noticeCard(item, index) {
     list,
   ]);
   const cached = noticeCache.get(noticeKey(panelId, item));
-  if (cached) showNotice(list, cached);
+  if (cached) showNotice(list, cached, panelId, item.url);
   else loadNotice(panelId, item, list, refresh);
   return card;
 }

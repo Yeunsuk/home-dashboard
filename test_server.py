@@ -178,6 +178,46 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(server, "fetch", return_value="<html></html>"):
             self.assertEqual(self.request("GET", f"/api/notice?panel=main&url={url}")[0], 422)
 
+    def test_read_notices(self):
+        url = "https://example.com/n"
+        dashboard = board(notices=[panel(items=[{"name": "공지", "url": url, "limit": 2}])])
+        self.put(dashboard)
+
+        def notices(*titles):
+            # 링크가 같아도 제목이 다르면 다른 글이다
+            items = [{"title": t, "date": "", "link": "https://example.com/"} for t in titles]
+            with mock.patch.object(server, "fetch"), mock.patch.object(server, "parse_notice", return_value=items):
+                return json.loads(self.request("GET", f"/api/notice?panel=main&url={url}")[1])["items"]
+
+        def mark(item, read=True, **change):
+            data = {"panel": "main", "url": url, "id": item["id"], "read": read, **change}
+            return self.request("PUT", "/api/read", json.dumps(data), {"Content-Type": "application/json"})[0]
+
+        def saved():
+            return server.load_json(server.READ_FILE, {})
+
+        a, b = notices("A", "B")
+        self.assertEqual((a["read"], b["read"]), (False, False))
+        self.assertEqual((mark(a), mark(b), mark(a, False)), (200, 200, 200))
+        self.assertEqual([n["read"] for n in notices("A", "B")], [False, True])
+
+        # 새 글이 올라와 순서가 밀려도 유지되고, 화면에서 사라진 글은 저장한 것도 지워진다
+        self.assertEqual([n["read"] for n in notices("C", "B")], [False, True])
+        self.assertEqual(saved(), {"main": {url: [b["id"]]}})
+        d, c = notices("D", "C")
+        self.assertEqual(saved(), {"main": {url: []}})
+
+        # 오래 열어 둔 화면에서 눌러도 표시 개수보다 많이 저장하지 않는다
+        for item in (a, c, d):
+            mark(item)
+        self.assertEqual(saved(), {"main": {url: [c["id"], d["id"]]}})
+
+        for bad in ({"id": "../x"}, {"read": 1}, {"url": "https://example.com/other"}, {"panel": "nope"}, {"panel": []}):
+            self.assertEqual(mark(a, **bad), 400, bad)
+
+        self.put(board())
+        self.assertEqual(saved(), {"main": {}})
+
     def test_private_address_is_blocked_for_notices(self):
         # 자기 자신은 실제로 열려 있으므로, 실패하면 주소 검사 때문이다
         with self.assertRaisesRegex(OSError, "private address"):

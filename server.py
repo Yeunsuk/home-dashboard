@@ -67,6 +67,11 @@ MAX_MEMO_BYTES = 200 * 1024 * 1024
 MEMO_PATH = re.compile(r"/api/memos/([0-9a-f]{32})")
 memo_lock = threading.Lock()
 
+# 읽은 글: {패널 id: {공지 주소: [글 id]}}. 공지마다 화면에 보이는 글만 남긴다
+READ_FILE = "read.json"
+READ_ID = re.compile(r"[0-9a-f]{16}")
+read_lock = threading.Lock()
+
 
 def data_path(*names):
     return os.path.join(DATA_DIR, *names)
@@ -263,6 +268,7 @@ def save_dashboard(dashboard):
     body = json.dumps(dashboard, ensure_ascii=False, indent=2).encode("utf-8")
     write_file(data_path(DASHBOARD_FILE), body)
     remove_unused_icons(dashboard)
+    remove_unused_read(dashboard)
 
 
 def remove_unused_icons(dashboard):
@@ -562,6 +568,62 @@ def parse_notice(page, base_url, limit=5, skip=0):
     return []
 
 
+def notice_id(item):
+    # 위젯형 공지는 링크가 모두 같으므로 제목도 넣는다. 제목이 고쳐지면 다시 안 읽은 공지가 된다
+    return hashlib.sha256(f"{item['link']}\n{item['title']}".encode("utf-8")).hexdigest()[:16]
+
+
+def save_read(read):
+    write_file(data_path(READ_FILE), json.dumps(read, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def with_read(panel_id, url, items):
+    items = [{**item, "id": notice_id(item)} for item in items]
+    shown = {item["id"] for item in items}
+    with read_lock:
+        read = load_json(READ_FILE, {})
+        ids = read.get(panel_id, {}).get(url, [])
+        # 새 글에 밀려 화면에서 사라진 글은 지운다
+        kept = [i for i in ids if i in shown]
+        if kept != ids:
+            read[panel_id][url] = kept
+            save_read(read)
+    return [{**item, "read": item["id"] in kept} for item in items]
+
+
+def set_read(data):
+    if not isinstance(data, dict):
+        raise ValueError("object required")
+    panel_id, url, item_id = (str(data.get(key) or "") for key in ("panel", "url", "id"))
+    notice = find_notice(panel_id, url)
+    if not notice or not READ_ID.fullmatch(item_id):
+        raise ValueError("unknown notice")
+    value = clean_flag(data.get("read"))
+    with read_lock:
+        read = load_json(READ_FILE, {})
+        urls = read.setdefault(panel_id, {})
+        ids = [i for i in urls.get(url, []) if i != item_id]
+        if value:
+            ids.append(item_id)
+        urls[url] = ids[-notice["limit"]:]
+        save_read(read)
+    return {"id": item_id, "read": value}
+
+
+def remove_unused_read(dashboard):
+    # 지운 패널과 공지의 읽음 표시를 지운다
+    used = {panel["id"]: {item["url"] for item in panel["items"]} for panel in dashboard["noticePanels"]}
+    with read_lock:
+        read = load_json(READ_FILE, {})
+        kept = {
+            panel_id: {url: ids for url, ids in urls.items() if url in used[panel_id]}
+            for panel_id, urls in read.items()
+            if panel_id in used
+        }
+        if kept != read:
+            save_read(kept)
+
+
 def find_notice(panel_id, url):
     for panel in load_dashboard()["noticePanels"]:
         if panel["id"] == panel_id:
@@ -616,13 +678,17 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def do_PUT(self):
-        if urllib.parse.urlparse(self.path).path != "/api/dashboard":
+        path = urllib.parse.urlparse(self.path).path
+        if path not in ("/api/dashboard", "/api/read"):
             self.send_json(404, {"error": "not found"})
             return
         data = self.read_json()
         if data is None:
             return
         try:
+            if path == "/api/read":
+                self.send_json(200, set_read(data))
+                return
             dashboard = clean_dashboard(data)
         except ValueError as e:
             self.send_json(400, {"error": str(e)})
@@ -641,14 +707,17 @@ class Handler(BaseHTTPRequestHandler):
     def finish_memo(self, memo):
         try:
             add_memo(memo)
-        except MemoFull:
-            self.send_json(409, {"error": "빈 칸이 없음"})
-            return False
-        except ValueError as e:
-            self.send_json(400, {"error": str(e)})
-            return False
+        except (MemoFull, ValueError, OSError) as e:
+            # 응답하기 전에 받아 둔 파일부터 지운다
+            remove_memo_file(memo["id"])
+            if isinstance(e, MemoFull):
+                self.send_json(409, {"error": "빈 칸이 없음"})
+            elif isinstance(e, ValueError):
+                self.send_json(400, {"error": str(e)})
+            else:
+                self.send_json(500, {"error": "저장 실패"})
+            return
         self.send_json(200, memo_list())
-        return True
 
     def post_memo_text(self):
         data = self.read_json()
@@ -674,7 +743,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         memo_id = uuid.uuid4().hex
         path = data_path("memos", memo_id)
-        saved = False
         try:
             self.connection.settimeout(60)
             os.makedirs(data_path("memos"), exist_ok=True)
@@ -688,13 +756,13 @@ class Handler(BaseHTTPRequestHandler):
                     left -= len(chunk)
             with open(path, "rb") as f:
                 kind = image_type(f.read(2048))
-            memo = {"id": memo_id, "type": "file", "name": clean_file_name(name), "size": size, "image": kind or ""}
-            saved = self.finish_memo(memo)
         except OSError:
+            remove_memo_file(memo_id)
             self.send_json(500, {"error": "파일 저장 실패"})
-        finally:
-            if not saved:
-                remove_memo_file(memo_id)
+            return
+        self.finish_memo(
+            {"id": memo_id, "type": "file", "name": clean_file_name(name), "size": size, "image": kind or ""}
+        )
 
     def get_memo_file(self, memo_id):
         memo = next((m for m in load_json(MEMO_FILE, []) if m["id"] == memo_id and m["type"] == "file"), None)
@@ -766,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             items = parse_notice(page, url, notice["limit"], notice["skip"])
             if items:
-                self.send_json(200, {"items": items})
+                self.send_json(200, {"items": with_read(query["panel"][0], url, items)})
             else:
                 self.send_json(422, {"error": "공지가 없거나 지원하지 않는 게시판"})
             return

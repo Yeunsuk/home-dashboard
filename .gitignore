@@ -12,6 +12,7 @@ settings.json
 dashboard.json
 /icons/
 memos.json
+read.json
 /memos/
 *.json.tmp
 

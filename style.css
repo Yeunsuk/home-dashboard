@@ -505,10 +505,32 @@ h2 {
   text-align: left;
 }
 
+.notice-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 읽은 공지는 흐리게 해서 안 읽은 것만 눈에 띄게 한다 */
+.notice-row.read {
+  opacity: 0.4;
+}
+
+.notice-row input {
+  flex-shrink: 0;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: 0;
+  color-scheme: dark;
+  accent-color: var(--muted);
+  cursor: pointer;
+}
+
 .notice a {
-  color: var(--muted);
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
   text-decoration: none;
-  display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
